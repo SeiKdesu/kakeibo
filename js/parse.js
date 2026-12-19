@@ -161,7 +161,7 @@ export function learnCategory(learned, merchant, category) {
 
 // カード明細の半角カナは NFKC で全角になるので、全角だけで書けばよい。
 const RULES = [
-  [/セブン-?イレブン|seven-?eleven|7-eleven|ローソン|lawson|ファミリーマート|ファミマ|familymart|ミニストップ|ministop|デイリーヤマザキ|ニューデイズ|newdays|セイコーマート|ポプラ|コストコ|costco/i, '食費'],
+  [/セブン-?イレブン|seven-?eleven|7-eleven|ローソン|lawson|ファミリーマート|ファミマ|familymart|ミニストップ|ministop|デイリーヤマザキ|ニューデイズ|newdays|セイコーマート|ポプラ|コストコ|costco|スエヒロ/i, '食費'],
   [/イオン|aeon|西友|seiyu|イトーヨーカドー|ヨーカドー|まいばすけっと|業務スーパー|supermarket|supermercato|carrefour|lidl|monoprix|boulangerie|bakery|オーケー|成城石井|マルエツ|サミット|ヤオコー|ベルク|ロピア|ライフ|コープ|生協|スーパー|マーケット|ベーカリー/i, '食費'],
   [/マクドナルド|mcdonald|スターバックス|starbucks|ドトール|doutor|タリーズ|tully|コメダ|すき家|吉野家|松屋|なか卯|サイゼリヤ|ガスト|ジョナサン|デニーズ|くら寿司|スシロー|はま寿司|ケンタッキー|モスバーガー|ミスタードーナツ|丸亀|日高屋|大戸屋|カフェ|cafe|coffee|コーヒー|レストラン|食堂|ショクドウ|居酒屋|ラーメン|らーめん|うどん|焼肉|焼鳥|焼き鳥|ヤキトリ|寿司|もんじゃ|お好み焼|ゴンチャ|gong ?cha|オオトヤ|マルガメ|ダイニング|dining|uber ?eats|出前館|wolt|ristorante|restaurant|brasserie|bistro|trattoria|osteria|pizzeria|ロイヤルホスト|珈琲|麺|モンジャ|やきとり|中華|チュウカ|鍋|ナベドコロ|ダイニー|dinii|meituan/i, '外食'],
   [/suica|pasmo|icoca|manaca|toica|kitaca|sugoca|nimoca|はやかけん|^jr|jr東日本|jr東海|jr西日本|鉄道|電鉄|メトロ|地下鉄|バス|タクシー|taxi|新幹線|駐車|パーキング|eneos|出光|コスモ石油|ガソリン|高速道路|スカイライナー|京成|京急|小田急|オダキユ|東急|阪急電|阪神電|近鉄|名鉄|羽田|成田空港|空港|jal\d|日本航空|全日空|didi|\bflix|s\.ride|go タクシー|uber(?! ?eats)|ubr\*|\brail|railway|trenitalia|italo|sncf|\bmetro/i, '交通'],

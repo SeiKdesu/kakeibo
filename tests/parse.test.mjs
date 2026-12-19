@@ -333,3 +333,10 @@ test('海外の店・試験・送金などの推定', () => {
   assert.equal(P.suggestCategory('友だちA', 'PayPay残高', {}, null, '送った金額'), '交際費');
   assert.equal(P.suggestCategory('友だちA', 'PayPay残高'), null);
 });
+
+test('スエヒロは食費', () => {
+  assert.equal(P.suggestCategory('AP/QP/ギンザスエヒロ テストテン', ''), '食費');
+  assert.equal(P.suggestCategory('銀座スエヒロ', ''), '食費');
+  const moves = P.regroupFallback([{ id: '1', status: 'confirmed', category: 'その他', merchant: 'AP/QP/ギンザスエヒロ テストテン', method: '' }], P.learnCategory({}, 'AP/QP/ギンザスエヒロ テストテン', 'その他'));
+  assert.deepEqual(moves.map(([t, c]) => [t.id, c]), [['1', '食費']]);
+});

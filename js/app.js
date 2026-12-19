@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { makeBackup, parseBackupText, openBackup } from './backup.js';
 import { renderCity, renderMonthBars, categoryColor } from './city.js';
 
-export const APP_VERSION = '1.0.4';
+export const APP_VERSION = '1.0.5';
 const BACKUP_INTERVAL_DAYS = 30;
 const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
 
