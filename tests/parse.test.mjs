@@ -227,3 +227,66 @@ test('PayPay の実データの種類: 期限切れ・獲得・受け取り・�
   assert.equal(noTransfer[2].skip, '人への送金');
   assert.equal(P.suggestCategory(c[0].merchant, c[0].method), '外食');
 });
+
+test('カード明細の店名: 小さいカナ・横線・AP/QP の違いをそろえる', () => {
+  assert.equal(P.normMerchant('AP/QP/フアミリーマート'), P.normMerchant('ファミリーマート'));
+  assert.equal(P.normMerchant('ﾀﾘｰｽﾞｺｰﾋｰ'), P.normMerchant('タリ-ズコ-ヒ-'));
+  assert.equal(P.suggestCategory('AP/QP/フアミリーマート', ''), '食費');
+  assert.equal(P.suggestCategory('タリ-ズコ-ヒ-', ''), '外食');
+  assert.equal(P.suggestCategory('AP/QP/ダイソ-', ''), '日用品');
+  assert.equal(P.suggestCategory('ホテルABC 本館', ''), '旅行');
+  assert.equal(P.suggestCategory('NETFLIX.COM', ''), '趣味・娯楽');
+  const learned = P.learnCategory({}, 'AP/QP/ラーメン太郎 駅前店', '外食');
+  assert.equal(P.suggestCategory('ラーメン太郎 本店', '', learned), '外食');
+});
+
+test('カード明細: 確定情報つきの見出し形式', () => {
+  const csv = [
+    '"確定情報","お支払日","ご利用店名（海外ご利用店名／海外都市名）","ご利用日","支払回数","何回目","ご利用金額（円）","現地通貨額・通貨名称・換算レート"',
+    '"","","【山田　太郎　様】","","","","",""',
+    '"確定","2026年9月10日","ＡＰ／ＱＰ／ローソン","2026年8月5日","　１","","530",""',
+    '"確定","2026年9月10日","ﾃｽﾄｼｮｳﾃﾝ","2026年8月14日","　１","","4,950",""',
+    '"確定","2026年9月10日","テスト返品","2026年8月15日","　１","","-1,000",""',
+  ].join('\r\n');
+  const rows = P.parseCSV(csv);
+  const map = P.detectColumns(rows);
+  assert.deepEqual([map.date, map.amount, map.merchant], [3, 6, 2]);
+  assert.equal(map.cardName, '');
+  const c = P.csvCandidates(rows, map, { defaultMethod: 'クレジットカード' });
+  assert.deepEqual(c.map((x) => [x.date, x.amount, x.skip]), [
+    ['2026-08-05T00:00', 530, ''], ['2026-08-14T00:00', 4950, ''], ['2026-08-15T00:00', -1000, '返金・マイナス'],
+  ]);
+  assert.equal(P.suggestCategory(c[0].merchant, ''), '食費');
+});
+
+test('カード明細: 見出しのない形式とカード名・投資の積立', () => {
+  const csv = [
+    '山田　太郎　様,1234-56**-****-****,テストカードＶＩＳＡ（ＮＬ）',
+    '2026/11/10,テスト電鉄,1300,１,１,1300,',
+    '2026/11/12,ＸＹＺ証券投信積立サ－ビス（翌月買付分）,30000,１,１,30000,',
+    '2026/11/05,TEST SHOP (CITY ),320,１,１,320,10.00　CNY　20.000　01 01',
+    ',,,,,31620,',
+  ].join('\r\n');
+  const rows = P.parseCSV(csv);
+  const map = P.detectColumns(rows);
+  assert.deepEqual([map.date, map.merchant, map.amount], [0, 1, 2]);
+  assert.equal(map.cardName, 'テストカードVISA(NL)');
+  const c = P.csvCandidates(rows, map, { defaultMethod: map.cardName });
+  assert.equal(c.length, 3);
+  assert.equal(c[0].method, 'テストカードVISA(NL)');
+  assert.equal(c[1].skip, '投資・積立');
+  assert.equal(P.csvCandidates(rows, map, { excludeInvestment: false })[1].skip, '');
+  assert.equal(P.suggestCategory(c[0].merchant, ''), '交通');
+});
+
+test('カード明細: 未確定の形式（ご本人・支払月つき）', () => {
+  const csv = [
+    "2026/12/13,テスト商店,ご本人,1回払い,,'27/01,3000,3000,,,,,",
+    "2026/12/1,Ｑｏｏ１０,ご本人,1回払い,,'27/01,4080,4080,,,,,",
+  ].join('\n');
+  const rows = P.parseCSV(csv);
+  const map = P.detectColumns(rows);
+  assert.deepEqual([map.date, map.merchant, map.amount], [0, 1, 6]);
+  const c = P.csvCandidates(rows, map);
+  assert.deepEqual(c.map((x) => [x.date, x.amount, x.merchant]), [['2026-12-13T00:00', 3000, 'テスト商店'], ['2026-12-01T00:00', 4080, 'Qoo10']]);
+});

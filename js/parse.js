@@ -13,6 +13,7 @@ export const DEFAULT_CATEGORIES = [
   { name: '通信', emoji: '📱' },
   { name: '住まい・光熱', emoji: '🏠' },
   { name: '教育・本', emoji: '📚' },
+  { name: '旅行', emoji: '🧳' },
   { name: 'その他', emoji: '📦' },
 ];
 
@@ -124,8 +125,21 @@ export function parseDate(input) {
 
 // ---------- 分類の自動推定 ----------
 
+// カード明細は「ファミリーマート」を「フアミリーマート」、「タリーズ」を「タリ-ズ」のように書くので、
+// 小さいカナを大きく、カナの後ろの横線を「ー」にそろえてから比べる。
+const SMALL_KANA = { ァ: 'ア', ィ: 'イ', ゥ: 'ウ', ェ: 'エ', ォ: 'オ', ッ: 'ツ', ャ: 'ヤ', ュ: 'ユ', ョ: 'ヨ', ヮ: 'ワ', ヵ: 'カ', ヶ: 'ケ', ぁ: 'あ', ぃ: 'い', ぅ: 'う', ぇ: 'え', ぉ: 'お', っ: 'つ', ゃ: 'や', ゅ: 'ゆ', ょ: 'よ', ゎ: 'わ' };
+export function foldKana(s) {
+  return nfkc(s)
+    .replace(/[ァィゥェォッャュョヮヵヶぁぃぅぇぉっゃゅょゎ]/g, (c) => SMALL_KANA[c])
+    .replace(/([ァ-ヺー])[-‐‑–—―−]/g, '$1ー')
+    .replace(/([ァ-ヺー])[-‐‑–—―−]/g, '$1ー');
+}
+
+// Apple Pay などで明細の店名の前に付く「AP/QP/」「AP/」「ID/」を外す。
+const PAY_PREFIX = /^(?:(?:ap|qp|id|gp)\/)+/i;
+
 export function normMerchant(s) {
-  return nfkc(s).toLowerCase().replace(/\s+/g, ' ').trim();
+  return foldKana(s).toLowerCase().replace(PAY_PREFIX, '').replace(/\s+/g, ' ').trim();
 }
 
 // 「セブン-イレブン 渋谷店」は「セブン-イレブン」でも覚える。
@@ -146,11 +160,12 @@ export function learnCategory(learned, merchant, category) {
 
 // カード明細の半角カナは NFKC で全角になるので、全角だけで書けばよい。
 const RULES = [
-  [/セブン-?イレブン|seven-?eleven|7-eleven|ローソン|lawson|ファミリーマート|ファミマ|familymart|ミニストップ|ministop|デイリーヤマザキ|ニューデイズ|newdays|セイコーマート|ポプラ/i, '食費'],
+  [/セブン-?イレブン|seven-?eleven|7-eleven|ローソン|lawson|ファミリーマート|ファミマ|familymart|ミニストップ|ministop|デイリーヤマザキ|ニューデイズ|newdays|セイコーマート|ポプラ|コストコ|costco/i, '食費'],
   [/イオン|aeon|西友|seiyu|イトーヨーカドー|ヨーカドー|まいばすけっと|業務スーパー|オーケー|成城石井|マルエツ|サミット|ヤオコー|ベルク|ロピア|ライフ|コープ|生協|スーパー|マーケット|ベーカリー/i, '食費'],
-  [/マクドナルド|mcdonald|スターバックス|starbucks|ドトール|doutor|タリーズ|tully|コメダ|すき家|吉野家|松屋|なか卯|サイゼリヤ|ガスト|ジョナサン|デニーズ|くら寿司|スシロー|はま寿司|ケンタッキー|モスバーガー|ミスタードーナツ|丸亀|日高屋|大戸屋|カフェ|cafe|coffee|レストラン|食堂|居酒屋|ラーメン|らーめん|うどん|焼肉|寿司|uber ?eats|出前館|wolt/i, '外食'],
-  [/suica|pasmo|icoca|manaca|toica|kitaca|sugoca|nimoca|はやかけん|^jr|jr東日本|jr東海|jr西日本|鉄道|電鉄|メトロ|地下鉄|バス|タクシー|taxi|新幹線|駐車|パーキング|eneos|出光|コスモ石油|ガソリン|高速道路/i, '交通'],
-  [/マツモトキヨシ|マツキヨ|ウエルシア|ツルハ|スギ薬局|ココカラ|サンドラッグ|クリエイト|ドラッグ|ダイソー|daiso|セリア|キャンドゥ|ニトリ|無印|muji|ロフト|loft|ハンズ|ホームセンター|カインズ|コーナン|ビックカメラ|ヨドバシ/i, '日用品'],
+  [/マクドナルド|mcdonald|スターバックス|starbucks|ドトール|doutor|タリーズ|tully|コメダ|すき家|吉野家|松屋|なか卯|サイゼリヤ|ガスト|ジョナサン|デニーズ|くら寿司|スシロー|はま寿司|ケンタッキー|モスバーガー|ミスタードーナツ|丸亀|日高屋|大戸屋|カフェ|cafe|coffee|コーヒー|レストラン|食堂|ショクドウ|居酒屋|ラーメン|らーめん|うどん|焼肉|焼鳥|焼き鳥|ヤキトリ|寿司|もんじゃ|お好み焼|ゴンチャ|gong ?cha|オオトヤ|マルガメ|ダイニング|dining|uber ?eats|出前館|wolt/i, '外食'],
+  [/suica|pasmo|icoca|manaca|toica|kitaca|sugoca|nimoca|はやかけん|^jr|jr東日本|jr東海|jr西日本|鉄道|電鉄|メトロ|地下鉄|バス|タクシー|taxi|新幹線|駐車|パーキング|eneos|出光|コスモ石油|ガソリン|高速道路|スカイライナー|京成|京急|小田急|オダキユ|東急|阪急電|阪神電|近鉄|名鉄|羽田|成田空港|空港|jal\d|日本航空|全日空|didi|\bflix|s\.ride|go タクシー/i, '交通'],
+  [/ホテル|hotel|旅館|宿|オヤド|東横イン|トウヨコイン|toyoko|booking\.com|ブッキング|楽天トラベル|ラクテントラベル|じゃらん|agoda|airbnb|expedia|リゾート|resort/i, '旅行'],
+  [/マツモトキヨシ|マツキヨ|ウエルシア|ツルハ|スギ薬局|ココカラ|サンドラッグ|クリエイト|ドラッグ|ダイソー|daiso|qoo10|キューテン|amazon|アマゾン|セリア|キャンドゥ|ニトリ|無印|muji|ロフト|loft|ハンズ|ホームセンター|カインズ|コーナン|ビックカメラ|ヨドバシ/i, '日用品'],
   [/ユニクロ|uniqlo|ジーユー|zara|h&m|しまむら|美容|ヘア|サロン|ネイル|コスメ|理容/i, '衣服・美容'],
   [/docomo|ドコモ|kddi|softbank|ソフトバンク|楽天モバイル|ahamo|povo|linemo|ワイモバイル|y!mobile|uqモバイル|nuro|光回線|プロバイダ/i, '通信'],
   [/電力|でんき|電気料金|ガス料金|東京ガス|大阪ガス|水道|家賃|管理費/i, '住まい・光熱'],
@@ -159,13 +174,15 @@ const RULES = [
   [/netflix|spotify|apple\.com\/bill|itunes|nintendo|任天堂|playstation|steam|映画|シネマ|カラオケ|ゲーム|youtube|dazn|hulu|u-next|abema/i, '趣味・娯楽'],
 ];
 
+const FOLDED_RULES = RULES.map(([re, cat]) => [new RegExp(foldKana(re.source), re.flags), cat]);
+
 // まず自分で確定した店の記憶、なければ店名の決まり文句から分類を推定する。
 export function suggestCategory(merchant, method, learned = {}, valid = null) {
   const ok = (c) => Boolean(c) && (!valid || valid.includes(c));
   for (const k of merchantKeys(merchant)) if (ok(learned[k])) return learned[k];
   const text = `${normMerchant(merchant)} ${normMerchant(method)}`.trim();
   if (!text) return null;
-  for (const [re, cat] of RULES) if (re.test(text) && ok(cat)) return cat;
+  for (const [re, cat] of FOLDED_RULES) if (re.test(text) && ok(cat)) return cat;
   return null;
 }
 
@@ -280,9 +297,24 @@ export function detectColumns(rows) {
     const merchant = pickColumn(header, COLUMN_SPECS.merchant, used);
     const cells = header.map(headerText);
     const isPayPay = cells.some((c) => c.startsWith('出金金額')) && cells.includes('取引先');
-    return { headerRow: r, date, amount, merchant, type, method, source: isPayPay ? 'PayPay' : '' };
+    return { headerRow: r, date, amount, merchant, type, method, source: isPayPay ? 'PayPay' : '', cardName: findCardName(rows, r) };
   }
-  return guessColumns(rows);
+  const guess = guessColumns(rows);
+  if (guess) guess.cardName = findCardName(rows, guess.headerRow);
+  return guess;
+}
+
+// 見出しより前の行（「三井住友カードVISA(NL)」など）からカードの名前を探す。カード番号は拾わない。
+function findCardName(rows, headerRow) {
+  for (let r = 0; r <= Math.min(headerRow, 9); r++) {
+    const cells = (rows[r] || []).map((c) => nfkc(c).trim());
+    for (let i = cells.length - 1; i >= 0; i--) {
+      const c = cells[i];
+      if (/\d{4}/.test(c) || /名称|番号|様$/.test(c)) continue;
+      if (/カード|visa|master|jcb|amex|american express|diners/i.test(c) && c.length <= 30) return c;
+    }
+  }
+  return '';
 }
 
 function guessColumns(rows) {
@@ -330,10 +362,12 @@ const NOT_SPENDING = [
   [/入金|受け取|受取|返金|取消|取り消し|キャッシュバック|付与|獲得|還元/, '入金・返金'],
 ];
 export const isTransfer = (type) => /送った|送金|^送る/.test(type);
+// カードで払う投資信託の積立などは、使ったお金ではなく資産の移動。
+export const isInvestment = (text) => /証券|投信|投資信託|積立|つみたて|nisa/i.test(nfkc(text));
 
 // CSV の各行を取り込み候補にする。入金・返金・チャージなどは「対象外」として理由をつける。
 // excludeTransfer: PayPay の「送った金額」（人への送金）を除くかどうか。
-export function csvCandidates(rows, map, { excludeCharge = true, excludeTransfer = false, defaultMethod = '' } = {}) {
+export function csvCandidates(rows, map, { excludeCharge = true, excludeTransfer = false, excludeInvestment = true, defaultMethod = '' } = {}) {
   const out = [];
   if (!map || map.date < 0 || map.amount < 0) return out;
   const seen = new Map();
@@ -357,6 +391,7 @@ export function csvCandidates(rows, map, { excludeCharge = true, excludeTransfer
     else if (amount < 0) skip = '返金・マイナス';
     else if (excludeCharge && /チャージ/.test(`${type} ${merchant}`)) skip = 'チャージ（二重に数えないため）';
     else if (excludeTransfer && isTransfer(type)) skip = '人への送金';
+    else if (excludeInvestment && isInvestment(`${type} ${merchant}`)) skip = '投資・積立';
     out.push({ key: `csv:${raw}#${count}`, date, amount, merchant: merchant || type, method, type, skip });
   }
   return out;

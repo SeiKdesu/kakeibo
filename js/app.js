@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { makeBackup, parseBackupText, openBackup } from './backup.js';
 import { renderCity, categoryColor } from './city.js';
 
-export const APP_VERSION = '1.0.1';
+export const APP_VERSION = '1.0.2';
 const BACKUP_INTERVAL_DAYS = 30;
 const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
 
@@ -427,7 +427,7 @@ function viewSettings() {
       setItem('🤖', '自動で記録する設定', 'Apple Pay・PayPay・夜のお知らせの作り方', () => openGuideSheet()),
       setItem('📄', '記録ファイルを作る', 'ショートカットが書き込む inbox.txt を用意する', () => createInboxFile()),
       setItem('📥', '記録ファイルを取り込む', 'inbox.txt を選ぶと未確認に並びます', () => $('#pick-inbox').click()),
-      setItem('🧾', 'CSV を取り込む', 'PayPay の取引履歴・カードの明細', () => $('#pick-csv').click()))));
+      setItem('🧾', 'CSV を取り込む', 'PayPay の取引履歴・カードの明細（まとめて選べます）', () => $('#pick-csv').click()))));
 
   wrap.append(h('section', { class: 'card' },
     h('h2', { class: 'card-title' }, 'バックアップ'),
@@ -592,27 +592,47 @@ function decodeText(bytes) {
   }
 }
 
-async function importCsv(file) {
-  const rows = P.parseCSV(decodeText(new Uint8Array(await file.arrayBuffer())));
-  if (!rows.length) return toast('CSV が空でした');
-  const map = P.detectColumns(rows) || { headerRow: 0, date: -1, amount: -1, merchant: -1, type: -1, method: -1, source: '' };
-  openCsvSheet(file.name, rows, map);
+const EMPTY_MAP = { headerRow: 0, date: -1, amount: -1, merchant: -1, type: -1, method: -1, source: '', cardName: '' };
+
+// 複数の明細ファイルをまとめて選べる。ファイルごとに列を当て、同じ行は 1 回だけ数える。
+async function importCsv(files) {
+  const sources = [];
+  const unreadable = [];
+  for (const file of files) {
+    const rows = P.parseCSV(decodeText(new Uint8Array(await file.arrayBuffer())));
+    const map = rows.length ? P.detectColumns(rows) : null;
+    if (map || files.length === 1) sources.push({ name: file.name, rows, map: map || { ...EMPTY_MAP } });
+    else unreadable.push(file.name);
+  }
+  if (!sources.length || (sources.length === 1 && !sources[0].rows.length)) return toast('読み取れる行がありませんでした');
+  openCsvSheet(sources, unreadable);
 }
 
-function openCsvSheet(fileName, rows, map) {
-  const opts = { excludeCharge: true, excludeTransfer: false, defaultMethod: map.source === 'PayPay' ? 'PayPay' : 'クレジットカード' };
-  const header = map.headerRow >= 0 ? rows[map.headerRow] : null;
-  const width = Math.max(...rows.slice(0, 50).map((r) => r.length));
-  const colName = (i) => (header && header[i] ? `${header[i]}` : `${i + 1} 列目`);
+function openCsvSheet(sources, unreadable = []) {
+  const single = sources.length === 1 ? sources[0] : null;
+  const allPayPay = sources.every((src) => src.map.source === 'PayPay');
+  const opts = { excludeCharge: true, excludeTransfer: false, excludeInvestment: true, defaultMethod: allPayPay ? 'PayPay' : 'クレジットカード' };
+  const methodFor = (src) => src.map.cardName || (src.map.source === 'PayPay' ? 'PayPay' : opts.defaultMethod);
   let checked = new Map();
   let cands = [];
+  let merged = 0;
 
+  const totalRows = sources.reduce((n, src) => n + src.rows.length, 0);
+  const summary = single
+    ? `${single.name} · ${single.rows.length} 行${single.map.source ? ` · ${single.map.source} の取引履歴として読み取りました` : ''}${single.map.cardName ? ` · ${single.map.cardName}` : ''}`
+    : `${sources.length} ファイル · ${totalRows} 行`;
   const body = h('div', null,
     h('h2', { class: 'sheet-title' }, '🧾 CSV の取り込み'),
-    h('p', { class: 'muted small' }, `${fileName} · ${rows.length} 行${map.source ? ` · ${map.source} の取引履歴として読み取りました` : ''}`));
+    h('p', { class: 'muted small' }, summary));
+  if (unreadable.length) body.append(h('p', { class: 'small warn-text' }, `読み取れなかったファイル: ${unreadable.join('、')}`));
 
   const selects = {};
   const mapGrid = h('div', { class: 'map-grid' });
+  const map = single ? single.map : EMPTY_MAP;
+  const rows = single ? single.rows : [];
+  const header = single && map.headerRow >= 0 ? rows[map.headerRow] : null;
+  const width = single ? Math.max(...rows.slice(0, 50).map((r) => r.length)) : 0;
+  const colName = (i) => (header && header[i] ? `${header[i]}` : `${i + 1} 列目`);
   const fields = [['date', '日付の列', true], ['amount', '金額の列', true], ['merchant', 'お店・内容の列', false], ['type', '取引の種類の列', false]];
   for (const [key, label, required] of fields) {
     const sel = h('select', { 'aria-label': label });
@@ -624,8 +644,8 @@ function openCsvSheet(fileName, rows, map) {
     selects[key] = sel;
     mapGrid.append(h('label', { class: 'field' }, h('span', null, label), sel));
   }
-  if (map.date < 0) map.date = 0;
-  if (map.amount < 0) map.amount = 0;
+  if (single && map.date < 0) map.date = 0;
+  if (single && map.amount < 0) map.amount = 0;
 
   const methodInput = h('input', { type: 'text', value: opts.defaultMethod, 'aria-label': '支払い方法' });
   methodInput.addEventListener('change', () => { opts.defaultMethod = methodInput.value.trim(); refresh(); });
@@ -633,16 +653,20 @@ function openCsvSheet(fileName, rows, map) {
   charge.addEventListener('change', () => { opts.excludeCharge = charge.checked; refresh(); });
   const transfer = h('input', { type: 'checkbox', checked: false });
   transfer.addEventListener('change', () => { opts.excludeTransfer = transfer.checked; refresh(); });
-  const hasTransfer = map.type >= 0 && rows.some((r) => P.isTransfer(r[map.type] ?? ''));
+  const hasTransfer = sources.some((src) => src.map.type >= 0 && src.rows.some((r) => P.isTransfer(r[src.map.type] ?? '')));
+  const invest = h('input', { type: 'checkbox', checked: true });
+  invest.addEventListener('change', () => { opts.excludeInvestment = invest.checked; refresh(); });
+  const hasInvestment = sources.some((src) => src.map.merchant >= 0 && src.rows.some((r) => P.isInvestment(r[src.map.merchant] ?? '')));
 
   const counts = h('div', { class: 'counts' });
   const listBox = h('div', { class: 'cand-list' });
   const commit = h('button', { class: 'key block', type: 'button', onclick: () => commitCsv() }, '取り込む');
 
   body.append(
-    h('details', null, h('summary', { class: 'small muted' }, '列の対応を確かめる・直す'), mapGrid),
-    h('label', { class: 'field' }, h('span', null, '支払い方法（CSV に列がないとき）'), methodInput),
+    single ? h('details', null, h('summary', { class: 'small muted' }, '列の対応を確かめる・直す'), mapGrid) : null,
+    h('label', { class: 'field' }, h('span', null, '支払い方法（ファイルにカード名がないとき）'), methodInput),
     h('label', { class: 'check' }, charge, 'チャージは除外する（カード明細と PayPay で二重に数えないため）'),
+    hasInvestment ? h('label', { class: 'check' }, invest, '投資信託の積立などは除外する（使ったお金ではなく貯金のため）') : null,
     hasTransfer ? h('label', { class: 'check' }, transfer, '人への送金（「送った金額」）は除外する（割り勘の立て替えなど、支出でないとき）') : null,
     counts,
     listBox,
@@ -654,7 +678,18 @@ function openCsvSheet(fileName, rows, map) {
 
   function refresh() {
     const existing = state.txs.filter((t) => t.amount > 0);
-    cands = P.classifyCandidates(P.csvCandidates(rows, map, opts), existing, state.imported);
+    const seen = new Set();
+    const all = [];
+    merged = 0;
+    for (const src of sources) {
+      for (const c of P.csvCandidates(src.rows, src.map, { ...opts, defaultMethod: methodFor(src) })) {
+        if (seen.has(c.key)) { merged++; continue; }
+        seen.add(c.key);
+        all.push(c);
+      }
+    }
+    all.sort((a, b) => (a.date < b.date ? 1 : -1));
+    cands = P.classifyCandidates(all, existing, state.imported);
     checked = new Map(cands.map((c) => [c.key, c.status === 'new']));
     const tally = { new: 0, dup: 0, imported: 0, skip: 0 };
     for (const c of cands) tally[c.status]++;
@@ -662,9 +697,11 @@ function openCsvSheet(fileName, rows, map) {
       h('span', { class: 'count new' }, `新規 ${tally.new}`),
       h('span', { class: 'count dup' }, `記録済みと同じ ${tally.dup}`),
       h('span', { class: 'count' }, `取り込み済み ${tally.imported}`),
-      h('span', { class: 'count' }, `対象外 ${tally.skip}`));
+      h('span', { class: 'count' }, `対象外 ${tally.skip}`),
+      merged ? h('span', { class: 'count' }, `重なり ${merged}（同じ行は 1 回だけ）`) : null);
     listBox.replaceChildren();
     if (!cands.length) listBox.append(h('p', { class: 'muted small' }, '支出の行が見つかりません。上の「列の対応」を確かめてください。'));
+    if (cands.length > 500) listBox.append(h('p', { class: 'muted small' }, `新しい順に 500 行だけ表示しています（取り込みは全 ${cands.length} 行が対象）。`));
     for (const c of cands.slice(0, 500)) {
       const box = h('input', { type: 'checkbox', checked: checked.get(c.key), disabled: c.status === 'imported', 'aria-label': `${c.merchant} を取り込む` });
       const line = h('label', { class: `cand${checked.get(c.key) ? '' : ' off'}` }, box,
@@ -974,11 +1011,12 @@ function bindChrome() {
   const onPick = (id, handler) => {
     const input = $(id);
     input.addEventListener('change', async () => {
-      const file = input.files && input.files[0];
+      const files = input.files ? [...input.files] : [];
+      const file = files[0];
       input.value = '';
       if (!file) return;
       try {
-        await handler(file);
+        await handler(input.multiple ? files : file);
       } catch (e) {
         toast(`読み込めませんでした: ${e.message}`);
       }
