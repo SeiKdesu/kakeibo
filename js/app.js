@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { makeBackup, parseBackupText, openBackup } from './backup.js';
 import { renderCity, categoryColor } from './city.js';
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.1';
 const BACKUP_INTERVAL_DAYS = 30;
 const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
 
@@ -600,7 +600,7 @@ async function importCsv(file) {
 }
 
 function openCsvSheet(fileName, rows, map) {
-  const opts = { excludeCharge: true, defaultMethod: map.source === 'PayPay' ? 'PayPay' : 'クレジットカード' };
+  const opts = { excludeCharge: true, excludeTransfer: false, defaultMethod: map.source === 'PayPay' ? 'PayPay' : 'クレジットカード' };
   const header = map.headerRow >= 0 ? rows[map.headerRow] : null;
   const width = Math.max(...rows.slice(0, 50).map((r) => r.length));
   const colName = (i) => (header && header[i] ? `${header[i]}` : `${i + 1} 列目`);
@@ -631,6 +631,9 @@ function openCsvSheet(fileName, rows, map) {
   methodInput.addEventListener('change', () => { opts.defaultMethod = methodInput.value.trim(); refresh(); });
   const charge = h('input', { type: 'checkbox', checked: true });
   charge.addEventListener('change', () => { opts.excludeCharge = charge.checked; refresh(); });
+  const transfer = h('input', { type: 'checkbox', checked: false });
+  transfer.addEventListener('change', () => { opts.excludeTransfer = transfer.checked; refresh(); });
+  const hasTransfer = map.type >= 0 && rows.some((r) => P.isTransfer(r[map.type] ?? ''));
 
   const counts = h('div', { class: 'counts' });
   const listBox = h('div', { class: 'cand-list' });
@@ -640,6 +643,7 @@ function openCsvSheet(fileName, rows, map) {
     h('details', null, h('summary', { class: 'small muted' }, '列の対応を確かめる・直す'), mapGrid),
     h('label', { class: 'field' }, h('span', null, '支払い方法（CSV に列がないとき）'), methodInput),
     h('label', { class: 'check' }, charge, 'チャージは除外する（カード明細と PayPay で二重に数えないため）'),
+    hasTransfer ? h('label', { class: 'check' }, transfer, '人への送金（「送った金額」）は除外する（割り勘の立て替えなど、支出でないとき）') : null,
     counts,
     listBox,
     h('div', { class: 'sheet-actions' },
@@ -691,7 +695,8 @@ function openCsvSheet(fileName, rows, map) {
       id: newId(), date: c.date, amount: c.amount, merchant: c.merchant, method: c.method,
       category: '', memo: c.type && c.type !== c.merchant ? c.type : '', status: 'pending', source: 'csv', createdAt: now, updatedAt: now,
     }));
-    const keys = cands.filter((c) => c.status !== 'imported').map((c) => c.key);
+    // 対象外の行は覚えない（あとで「送金も入れる」に変えたとき、取り込めるように）。
+    const keys = cands.filter((c) => c.status !== 'imported' && c.status !== 'skip').map((c) => c.key);
     await db.write([
       ...txs.map((value) => ({ store: 'tx', type: 'put', value })),
       ...keys.map((key) => ({ store: 'imported', type: 'put', value: { key, at: now } })),

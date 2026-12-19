@@ -203,3 +203,27 @@ test('shiftMonth: 年をまたぐ', () => {
   assert.equal(P.shiftMonth('2026-01', -1), '2025-12');
   assert.equal(P.shiftMonth('2026-12', 1), '2027-01');
 });
+
+test('PayPay の実データの種類: 期限切れ・獲得・受け取り・送金・併用払い', () => {
+  const csv = [
+    '\uFEFF取引日,出金金額（円）,入金金額（円）,海外出金金額,通貨,変換レート（円）,利用国,取引内容,取引先,取引方法,支払い区分,利用者,取引番号',
+    '2026/12/18 13:54:53,650,-,-,-,-,-,支払い,社員食堂 - カフェ,PayPay残高,-,-,1',
+    '2026/12/17 10:00:00,"2,460",-,-,-,-,-,支払い,ドラッグストアA,"PayPayポイント (1,276円), PayPay残高 (1,184円)",-,-,2',
+    '2026/12/16 10:00:00,"1,000",-,-,-,-,-,送った金額,友だちA,PayPay残高,-,-,3',
+    '2026/12/15 10:00:00,-,500,-,-,-,-,受け取った金額,友だちB,PayPay残高,-,-,4',
+    '2026/12/14 10:00:00,-,12,-,-,-,-,ポイント、残高の獲得,PayPay,PayPayポイント,-,-,5',
+    '2026/12/13 10:00:00,30,-,-,-,-,-,期間限定ポイントの期限切れ,PayPay,PayPayポイント,-,-,6',
+    '2026/12/12 10:00:00,-,"5,000",-,-,-,-,チャージ,○○銀行,○○銀行 *****00,-,-,7',
+  ].join('\r\n');
+  const rows = P.parseCSV(csv);
+  const map = P.detectColumns(rows);
+  assert.equal(map.source, 'PayPay');
+  const c = P.csvCandidates(rows, map, { defaultMethod: 'PayPay' });
+  assert.deepEqual(c.map((x) => x.skip === ''), [true, true, true, false, false, false, false]);
+  assert.equal(c[1].method, 'PayPay（ポイント＋残高）');
+  assert.equal(c[1].amount, 2460);
+  assert.equal(c[5].skip, 'ポイントの期限切れ');
+  const noTransfer = P.csvCandidates(rows, map, { excludeTransfer: true });
+  assert.equal(noTransfer[2].skip, '人への送金');
+  assert.equal(P.suggestCategory(c[0].merchant, c[0].method), '外食');
+});

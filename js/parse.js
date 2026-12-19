@@ -317,8 +317,23 @@ function guessColumns(rows) {
   };
 }
 
-// CSV の各行を取り込み候補にする。入金・返金・チャージは「対象外」として理由をつける。
-export function csvCandidates(rows, map, { excludeCharge = true, defaultMethod = '' } = {}) {
+// PayPay の「PayPayポイント (1,276円), PayPay残高 (1,184円)」のような併用払いを短くする。
+export function tidyMethod(method) {
+  const m = String(method ?? '').trim();
+  if (/^PayPay/i.test(m) && /,/.test(m) && /ポイント/.test(m) && /残高/.test(m)) return 'PayPay（ポイント＋残高）';
+  return m;
+}
+
+// 取引の種類から、支出として数えない行の理由を返す（数えるなら ''）。
+const NOT_SPENDING = [
+  [/期限切れ|失効/, 'ポイントの期限切れ'],
+  [/入金|受け取|受取|返金|取消|取り消し|キャッシュバック|付与|獲得|還元/, '入金・返金'],
+];
+export const isTransfer = (type) => /送った|送金|^送る/.test(type);
+
+// CSV の各行を取り込み候補にする。入金・返金・チャージなどは「対象外」として理由をつける。
+// excludeTransfer: PayPay の「送った金額」（人への送金）を除くかどうか。
+export function csvCandidates(rows, map, { excludeCharge = true, excludeTransfer = false, defaultMethod = '' } = {}) {
   const out = [];
   if (!map || map.date < 0 || map.amount < 0) return out;
   const seen = new Map();
@@ -333,12 +348,15 @@ export function csvCandidates(rows, map, { excludeCharge = true, defaultMethod =
     const amount = parseAmount(row[map.amount]);
     const merchant = pick(map.merchant);
     const type = pick(map.type);
-    const method = pick(map.method) || defaultMethod;
+    const method = tidyMethod(pick(map.method)) || defaultMethod;
     let skip = '';
-    if (amount == null || amount === 0) skip = '出金なし（入金など）';
+    const notSpending = type ? NOT_SPENDING.find(([re]) => re.test(type)) : null;
+    if (notSpending) skip = notSpending[1];
+    else if ((amount == null || amount === 0) && /チャージ/.test(type)) skip = 'チャージ（残高への入金）';
+    else if (amount == null || amount === 0) skip = '出金なし（入金など）';
     else if (amount < 0) skip = '返金・マイナス';
-    else if (type && /入金|受け取り|受取|返金|取消|キャッシュバック|付与/.test(type)) skip = '入金・返金';
     else if (excludeCharge && /チャージ/.test(`${type} ${merchant}`)) skip = 'チャージ（二重に数えないため）';
+    else if (excludeTransfer && isTransfer(type)) skip = '人への送金';
     out.push({ key: `csv:${raw}#${count}`, date, amount, merchant: merchant || type, method, type, skip });
   }
   return out;

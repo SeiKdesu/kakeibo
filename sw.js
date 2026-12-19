@@ -1,6 +1,6 @@
 // オフラインで開けるように、アプリのファイルだけを端末にしまっておく。
 // 家計簿のデータには触れない（データは IndexedDB にあり、ここでは扱わない）。
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const CACHE = `kakeibo-app-${VERSION}`;
 const FILES = [
   './',
