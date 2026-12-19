@@ -274,8 +274,9 @@ test('カード明細: 見出しのない形式とカード名・投資の積立
   const c = P.csvCandidates(rows, map, { defaultMethod: map.cardName });
   assert.equal(c.length, 3);
   assert.equal(c[0].method, 'テストカードVISA(NL)');
-  assert.equal(c[1].skip, '投資・積立');
-  assert.equal(P.csvCandidates(rows, map, { excludeInvestment: false })[1].skip, '');
+  assert.equal(c[1].skip, '');
+  assert.equal(P.suggestCategory(c[1].merchant, ''), '投資');
+  assert.equal(P.csvCandidates(rows, map, { excludeInvestment: true })[1].skip, '投資・積立');
   assert.equal(P.suggestCategory(c[0].merchant, ''), '交通');
 });
 
@@ -301,9 +302,12 @@ test('情報: ネットのサービス・サブスクを振り分ける', () => 
 
 test('分類の追加: 前の版の一覧に旅行・情報を「その他」の前へ足す', () => {
   const old = [{ name: '食費', emoji: '🍙' }, { name: 'おやつ', emoji: '🍰' }, { name: 'その他', emoji: '📦' }];
-  assert.deepEqual(P.withAddedCategories(old).map((c) => c.name), ['食費', 'おやつ', '情報', '旅行', 'その他']);
+  assert.deepEqual(P.withAddedCategories(old).map((c) => c.name), ['食費', 'おやつ', '情報', '旅行', '投資', 'その他']);
   const already = P.withAddedCategories(old);
   assert.equal(P.withAddedCategories(already), already);
+  // 版 2 で旅行を自分で消した人には、版 3 の投資だけを足す
+  assert.deepEqual(P.withAddedCategories(old, 2).map((c) => c.name), ['食費', 'おやつ', '投資', 'その他']);
+  assert.equal(P.withAddedCategories(old, 3), old);
 });
 
 test('「その他」の振り分け直し: その他として覚えた店の記憶は使わない', () => {

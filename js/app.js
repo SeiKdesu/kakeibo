@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { makeBackup, parseBackupText, openBackup } from './backup.js';
 import { renderCity, renderMonthBars, categoryColor } from './city.js';
 
-export const APP_VERSION = '1.0.5';
+export const APP_VERSION = '1.0.6';
 const BACKUP_INTERVAL_DAYS = 30;
 const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
 
@@ -88,7 +88,7 @@ async function deleteTx(id) {
 const saveKV = (k, v) => db.put('kv', { k, v });
 const saveMeta = () => saveKV('meta', state.meta);
 // 分類の一覧は「何版目の分類か」と一緒に保存する（消した分類が勝手に戻らないように）。
-const CAT_VERSION = 2;
+const CAT_VERSION = P.CATEGORY_VERSION;
 const saveCategories = () => Promise.all([saveKV('categories', state.categories), saveKV('catVersion', CAT_VERSION)]);
 
 async function learn(merchant, category) {
@@ -714,7 +714,7 @@ async function importCsv(files) {
 function openCsvSheet(sources, unreadable = []) {
   const single = sources.length === 1 ? sources[0] : null;
   const allPayPay = sources.every((src) => src.map.source === 'PayPay');
-  const opts = { excludeCharge: true, excludeTransfer: false, excludeInvestment: true, defaultMethod: allPayPay ? 'PayPay' : 'クレジットカード' };
+  const opts = { excludeCharge: true, excludeTransfer: false, excludeInvestment: false, defaultMethod: allPayPay ? 'PayPay' : 'クレジットカード' };
   const methodFor = (src) => src.map.cardName || (src.map.source === 'PayPay' ? 'PayPay' : opts.defaultMethod);
   let checked = new Map();
   let cands = [];
@@ -757,7 +757,7 @@ function openCsvSheet(sources, unreadable = []) {
   const transfer = h('input', { type: 'checkbox', checked: false });
   transfer.addEventListener('change', () => { opts.excludeTransfer = transfer.checked; refresh(); });
   const hasTransfer = sources.some((src) => src.map.type >= 0 && src.rows.some((r) => P.isTransfer(r[src.map.type] ?? '')));
-  const invest = h('input', { type: 'checkbox', checked: true });
+  const invest = h('input', { type: 'checkbox', checked: false });
   invest.addEventListener('change', () => { opts.excludeInvestment = invest.checked; refresh(); });
   const hasInvestment = sources.some((src) => src.map.merchant >= 0 && src.rows.some((r) => P.isInvestment(r[src.map.merchant] ?? '')));
 
@@ -769,7 +769,7 @@ function openCsvSheet(sources, unreadable = []) {
     single ? h('details', null, h('summary', { class: 'small muted' }, '列の対応を確かめる・直す'), mapGrid) : null,
     h('label', { class: 'field' }, h('span', null, '支払い方法（ファイルにカード名がないとき）'), methodInput),
     h('label', { class: 'check' }, charge, 'チャージは除外する（カード明細と PayPay で二重に数えないため）'),
-    hasInvestment ? h('label', { class: 'check' }, invest, '投資信託の積立などは除外する（使ったお金ではなく貯金のため）') : null,
+    hasInvestment ? h('label', { class: 'check' }, invest, '投資信託の積立などは取り込まない（「投資」の分類で記録しないとき）') : null,
     hasTransfer ? h('label', { class: 'check' }, transfer, '人への送金（「送った金額」）は除外する（割り勘の立て替えなど、支出でないとき）') : null,
     counts,
     listBox,
@@ -1097,7 +1097,7 @@ async function loadState() {
   state.categories = Array.isArray(map.categories) && map.categories.length ? map.categories : P.DEFAULT_CATEGORIES;
   // 前の版で分類を編集していた人にも、新しく増えた分類（旅行・情報）を一度だけ足す。
   if (Array.isArray(map.categories) && map.categories.length && (map.catVersion || 1) < CAT_VERSION) {
-    state.categories = P.withAddedCategories(state.categories);
+    state.categories = P.withAddedCategories(state.categories, map.catVersion || 1);
     await saveCategories();
   }
   state.methods = Array.isArray(map.methods) && map.methods.length ? map.methods : P.DEFAULT_METHODS;
