@@ -1,0 +1,1009 @@
+import * as P from './parse.js';
+import * as db from './db.js';
+import { makeBackup, parseBackupText, openBackup } from './backup.js';
+import { renderCity, categoryColor } from './city.js';
+
+export const APP_VERSION = '1.0.0';
+const BACKUP_INTERVAL_DAYS = 30;
+const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
+
+const state = {
+  tab: 'home',
+  txs: [],
+  categories: P.DEFAULT_CATEGORIES,
+  methods: P.DEFAULT_METHODS,
+  learned: {},
+  meta: {},
+  imported: new Set(),
+  historyMonth: P.monthKey(new Date()),
+  selectedCategory: null,
+  drafts: new Map(),
+};
+
+// ---------- 小さな道具 ----------
+
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k === 'css') for (const [name, val] of Object.entries(v)) el.style.setProperty(name, val);
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+    else if (typeof v === 'boolean') el[k] = v;
+    else el.setAttribute(k, String(v));
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : String(c));
+  }
+  return el;
+}
+
+const $ = (sel) => document.querySelector(sel);
+const yen = (n) => `¥${Math.round(n || 0).toLocaleString('ja-JP')}`;
+const WEEK = ['日', '月', '火', '水', '木', '金', '土'];
+const fmtDay = (s) => {
+  const d = P.parseLocal(s);
+  return `${d.getMonth() + 1}/${d.getDate()}(${WEEK[d.getDay()]})`;
+};
+const fmtTime = (s) => s.slice(11, 16);
+const fmtMonth = (key) => {
+  const [y, m] = key.split('-').map(Number);
+  return `${y}年${m}月`;
+};
+const catNames = () => state.categories.map((c) => c.name);
+const catInfo = (name) => state.categories.find((c) => c.name === name) || { name: name || P.FALLBACK_CATEGORY, emoji: '📦' };
+const pendingList = () => state.txs.filter((t) => t.status === 'pending').sort((a, b) => b.date.localeCompare(a.date));
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+
+let toastTimer = 0;
+function toast(message) {
+  const el = $('#toast');
+  el.textContent = message;
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+// ---------- 保存 ----------
+
+async function saveTxs(list) {
+  await db.write(list.map((value) => ({ store: 'tx', type: 'put', value })));
+  for (const t of list) {
+    const i = state.txs.findIndex((x) => x.id === t.id);
+    if (i >= 0) state.txs[i] = t;
+    else state.txs.push(t);
+  }
+}
+
+async function deleteTx(id) {
+  await db.remove('tx', id);
+  state.txs = state.txs.filter((t) => t.id !== id);
+}
+
+const saveKV = (k, v) => db.put('kv', { k, v });
+const saveMeta = () => saveKV('meta', state.meta);
+
+async function learn(merchant, category) {
+  if (!merchant || !category) return;
+  state.learned = P.learnCategory(state.learned, merchant, category);
+  await saveKV('learned', state.learned);
+}
+
+function suggestionFor(t) {
+  return t.category || P.suggestCategory(t.merchant, t.method, state.learned, catNames());
+}
+
+// ---------- 画面の切り替え ----------
+
+function render() {
+  const view = $('#view');
+  const builders = { home: viewHome, pending: viewPending, history: viewHistory, settings: viewSettings };
+  view.replaceChildren(builders[state.tab]());
+  $('#title').textContent = TAB_TITLES[state.tab];
+  for (const b of document.querySelectorAll('.tab')) b.classList.toggle('active', b.dataset.tab === state.tab);
+  const count = pendingList().length;
+  const badge = $('#badge');
+  badge.hidden = count === 0;
+  badge.textContent = count > 99 ? '99+' : String(count);
+}
+
+function go(tab) {
+  state.tab = tab;
+  state.selectedCategory = null;
+  render();
+  window.scrollTo({ top: 0 });
+}
+
+// ---------- ホーム ----------
+
+function viewHome() {
+  const now = new Date();
+  const month = P.monthKey(now);
+  const sum = P.summarize(state.txs, month);
+  const today = P.dayKey(now);
+  const todayTotal = state.txs.filter((t) => t.date.startsWith(today) && t.amount > 0).reduce((a, t) => a + t.amount, 0);
+  const lastMonth = P.summarize(state.txs, P.shiftMonth(month, -1)).total;
+  const pending = pendingList();
+
+  const wrap = h('div', { class: 'stack' });
+  if (!isStandalone()) {
+    wrap.append(h('div', { class: 'banner warn' },
+      h('span', { class: 'b-ic' }, '📲'),
+      h('div', { class: 'b-body' },
+        h('div', { class: 'b-title' }, 'ホーム画面に追加して使ってください'),
+        h('div', { class: 'b-text' }, '共有ボタン →「ホーム画面に追加」。Safari で開いたこのページとホーム画面のアプリでは、データが別々に保存されます。'))));
+  }
+
+  wrap.append(h('section', { class: 'hero' },
+    h('p', { class: 'hero-label' }, `${now.getMonth() + 1}月に使ったお金`),
+    h('div', { class: 'hero-total' }, yen(sum.total)),
+    h('div', { class: 'hero-meta' },
+      h('span', { class: 'hero-chip' }, `今日 ${yen(todayTotal)}`),
+      h('span', { class: 'hero-chip' }, `${sum.count} 件`),
+      h('span', { class: 'hero-chip' }, `先月 ${yen(lastMonth)}`))));
+
+  if (pending.length) {
+    wrap.append(h('button', { class: 'banner pending', type: 'button', onclick: () => go('pending') },
+      h('span', { class: 'b-ic' }, '📥'),
+      h('div', { class: 'b-body' },
+        h('div', { class: 'b-title' }, `未確認が ${pending.length} 件あります`),
+        h('div', { class: 'b-text' }, '分類をタップすれば確定します')),
+      h('span', { class: 'chev' }, '›')));
+  }
+
+  wrap.append(h('div', { class: 'keys' },
+    h('button', { class: 'key', type: 'button', onclick: () => $('#pick-inbox').click() }, h('span', { class: 'ic' }, '📥'), '取り込み'),
+    h('button', { class: 'key light', type: 'button', onclick: () => openEditor() }, h('span', { class: 'ic' }, '✍️'), '手で追加')));
+
+  const last = state.meta.lastBackupAt || 0;
+  if (state.txs.length && Date.now() - last > BACKUP_INTERVAL_DAYS * 86400000) {
+    wrap.append(h('button', { class: 'banner', type: 'button', onclick: () => openBackupSheet() },
+      h('span', { class: 'b-ic' }, '💾'),
+      h('div', { class: 'b-body' },
+        h('div', { class: 'b-title' }, last ? 'バックアップから 30 日たちました' : 'バックアップをまだ書き出していません'),
+        h('div', { class: 'b-text' }, 'アプリを消すとデータも消えます。月に 1 回は書き出しておきましょう。')),
+      h('span', { class: 'chev' }, '›')));
+  }
+
+  wrap.append(cityCard(sum, month, 'home'));
+  wrap.append(recentCard());
+  return wrap;
+}
+
+function cityGroups(sum) {
+  return sum.byCategory.map((g) => {
+    const pending = g.name === P.PENDING_LABEL;
+    const info = pending ? { emoji: '🚧' } : catInfo(g.name);
+    return { ...g, emoji: info.emoji, pending, color: categoryColor(g.name) };
+  });
+}
+
+function cityCard(sum, month, id) {
+  const groups = cityGroups(sum);
+  const card = h('section', { class: 'card' });
+  card.append(h('div', { class: 'card-head' },
+    h('div', null,
+      h('h2', { class: 'card-title' }, `${fmtMonth(month)}の街`),
+      h('p', { class: 'card-sub' }, 'ビル 1 棟 = 1 つの分類。高さ = 使った金額')),
+    h('span', { class: 'small faint' }, `${groups.length} 棟`)));
+
+  const stage = h('div', { class: 'city-wrap' });
+  const select = (name) => {
+    state.selectedCategory = state.selectedCategory === name ? null : name;
+    if (state.selectedCategory) openCategorySheet(name, month);
+    render();
+  };
+  renderCity(stage, groups, { id, selected: state.selectedCategory, onSelect: select });
+  card.append(stage);
+  if (!groups.length) card.append(h('p', { class: 'city-empty' }, 'まだ記録がありません。支払いを記録すると、ここにビルが建ちます。'));
+  if (groups.some((g) => g.pending)) card.append(h('p', { class: 'city-caption' }, '🚧 点線のビルは未確認（分類がまだ決まっていない支払い）'));
+
+  if (groups.length) {
+    const max = Math.max(...groups.map((g) => g.amount));
+    const legend = h('ul', { class: 'legend' });
+    for (const g of groups) {
+      const pct = sum.total ? Math.round((g.amount / sum.total) * 100) : 0;
+      const bar = h('i');
+      bar.style.width = `${Math.max(3, (g.amount / max) * 100)}%`;
+      legend.append(h('li', null,
+        h('button', { type: 'button', class: state.selectedCategory === g.name ? 'selected' : '', css: { '--c': g.color }, onclick: () => (g.pending ? go('pending') : select(g.name)) },
+          h('span', { class: `cube${g.pending ? ' pending' : ''}`, 'aria-hidden': 'true' }),
+          h('div', null,
+            h('div', { class: 'lg-name' }, `${g.emoji} ${g.name}`, h('span', { class: 'small faint' }, `  ${g.count} 件`)),
+            h('div', { class: 'lg-bar' }, bar)),
+          h('div', { class: 'lg-amt' }, yen(g.amount), h('small', null, `${pct}%`)))));
+    }
+    card.append(legend);
+  }
+  return card;
+}
+
+function txRow(t) {
+  const pending = t.status === 'pending';
+  const info = pending ? { emoji: '🚧', name: P.PENDING_LABEL } : catInfo(t.category);
+  const color = categoryColor(pending ? P.PENDING_LABEL : info.name);
+  const title = t.merchant || info.name;
+  const sub = [fmtTime(t.date), pending ? '未確認' : info.name, t.method].filter(Boolean).join(' · ');
+  return h('button', { class: 'row', type: 'button', onclick: () => openEditor(t) },
+    h('span', { class: 'row-ic', css: { '--c': color } }, info.emoji),
+    h('div', { class: 'row-main' }, h('div', { class: 'row-title' }, title), h('div', { class: 'row-sub' }, sub)),
+    h('div', { class: 'row-amt' }, t.amount ? yen(t.amount) : '¥—'));
+}
+
+function recentCard() {
+  const recent = [...state.txs].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 6);
+  const card = h('section', { class: 'card' },
+    h('div', { class: 'card-head' },
+      h('h2', { class: 'card-title' }, '最近の記録'),
+      h('button', { class: 'link', type: 'button', onclick: () => go('history') }, 'すべて見る')));
+  if (!recent.length) {
+    card.append(h('p', { class: 'muted small' }, '「＋」から手で追加するか、「取り込み」でショートカットの記録を読み込みます。使い方は「設定」→「自動で記録する設定」にあります。'));
+    return card;
+  }
+  const rows = h('div', { class: 'rows' });
+  for (const t of recent) rows.append(h('div', null, h('div', { class: 'small faint' }, fmtDay(t.date)), txRow(t)));
+  card.append(rows);
+  return card;
+}
+
+// ---------- 未確認 ----------
+
+function viewPending() {
+  const list = pendingList();
+  const wrap = h('div', { class: 'stack' });
+  if (!list.length) {
+    wrap.append(h('div', { class: 'card empty' },
+      h('div', { class: 'e-ic' }, '🎉'),
+      h('div', { class: 'e-title' }, '未確認はありません'),
+      h('div', { class: 'e-text' }, 'ショートカットで記録した支払いは、ホームの「取り込み」でここに並びます。'),
+      h('div', { class: 'keys', css: { 'margin-top': '16px' } },
+        h('button', { class: 'key', type: 'button', onclick: () => $('#pick-inbox').click() }, '📥 取り込み'),
+        h('button', { class: 'key light', type: 'button', onclick: () => go('home') }, 'ホームへ'))));
+    return wrap;
+  }
+  const ready = list.filter((t) => t.amount > 0);
+  wrap.append(h('div', { class: 'screen-head' },
+    h('p', { class: 'muted small' }, `${list.length} 件。分類をタップすると、その分類で確定します。`),
+    h('button', { class: 'key small ok', type: 'button', disabled: ready.length === 0, onclick: () => confirmAll(ready) }, `すべて確定（${ready.length}）`)));
+  for (const t of list) wrap.append(pendingCard(t));
+  return wrap;
+}
+
+function pendingCard(t) {
+  const suggested = suggestionFor(t);
+  const card = h('section', { class: 'card pcard' });
+  let amountBox = null;
+  let amountInput = null;
+  if (t.amount > 0) {
+    card.append(h('div', { class: 'pcard-top' },
+      h('div', null,
+        h('div', { class: 'pcard-title' }, t.merchant || '（お店の名前なし）'),
+        h('div', { class: 'pcard-sub' }, [fmtDay(t.date), fmtTime(t.date), t.method].filter(Boolean).join(' · '))),
+      h('div', { class: 'pcard-amt' }, yen(t.amount))));
+  } else {
+    amountInput = h('input', { type: 'text', inputmode: 'numeric', pattern: '[0-9]*', placeholder: '金額を入力', 'aria-label': '金額', value: state.drafts.get(t.id) || '' });
+    amountInput.addEventListener('input', () => state.drafts.set(t.id, amountInput.value));
+    amountBox = h('label', { class: 'amount-input need' }, h('span', null, '¥'), amountInput);
+    card.append(h('div', null,
+      h('div', { class: 'pcard-title' }, t.merchant || '（お店の名前なし）'),
+      h('div', { class: 'pcard-sub' }, [fmtDay(t.date), fmtTime(t.date), t.method, '金額が記録されていません'].filter(Boolean).join(' · '))));
+    card.append(amountBox);
+  }
+  if (t.memo) card.append(h('div', { class: 'pcard-memo' }, t.memo));
+
+  const chips = h('div', { class: 'chips scroll', role: 'group', 'aria-label': '分類を選んで確定' });
+  const ordered = suggested ? [catInfo(suggested), ...state.categories.filter((c) => c.name !== suggested)] : state.categories;
+  for (const c of ordered) {
+    const isSuggest = c.name === suggested;
+    chips.append(h('button', {
+      class: `chip${isSuggest ? ' suggest' : ''}`,
+      type: 'button',
+      css: { '--c': categoryColor(c.name) },
+      onclick: () => {
+        let amount = t.amount;
+        if (!(amount > 0)) {
+          amount = P.parseAmount(amountInput?.value);
+          if (!(amount > 0)) {
+            toast('先に金額を入れてください');
+            amountInput?.focus();
+            return;
+          }
+        }
+        confirmTx(t, c.name, amount);
+      },
+    }, `${c.emoji} ${c.name}`, isSuggest ? h('span', { class: 'tiny' }, ' おすすめ') : null));
+  }
+  card.append(chips);
+  card.append(h('div', { class: 'pcard-actions' },
+    h('button', { class: 'link', type: 'button', onclick: () => openEditor(t) }, '詳しく編集'),
+    h('button', { class: 'link', type: 'button', css: { color: 'var(--danger)' }, onclick: () => removePending(t) }, '削除')));
+  return card;
+}
+
+async function confirmTx(t, category, amount) {
+  const next = { ...t, category, amount, status: 'confirmed', updatedAt: Date.now() };
+  await saveTxs([next]);
+  state.drafts.delete(t.id);
+  await learn(next.merchant, category);
+  toast(`${catInfo(category).emoji} ${category} で確定しました`);
+  render();
+}
+
+async function confirmAll(list) {
+  const now = Date.now();
+  const next = list.map((t) => ({ ...t, category: suggestionFor(t) || P.FALLBACK_CATEGORY, status: 'confirmed', updatedAt: now }));
+  await saveTxs(next);
+  toast(`${next.length} 件を確定しました`);
+  render();
+}
+
+async function removePending(t) {
+  if (!window.confirm(`${t.merchant || 'この記録'}（${t.amount ? yen(t.amount) : '金額なし'}）を削除しますか？`)) return;
+  await deleteTx(t.id);
+  toast('削除しました');
+  render();
+}
+
+// ---------- 履歴 ----------
+
+function viewHistory() {
+  const month = state.historyMonth;
+  const sum = P.summarize(state.txs, month);
+  const wrap = h('div', { class: 'stack' });
+  const thisMonth = P.monthKey(new Date());
+  wrap.append(h('div', { class: 'card month-nav' },
+    h('button', { class: 'key small light', type: 'button', 'aria-label': '前の月', onclick: () => { state.historyMonth = P.shiftMonth(month, -1); state.selectedCategory = null; render(); } }, '‹'),
+    h('div', { css: { 'text-align': 'center' } },
+      h('div', { class: 'm-label' }, fmtMonth(month)),
+      h('div', { class: 'small muted' }, `${yen(sum.total)} · ${sum.count} 件`)),
+    h('button', { class: 'key small light', type: 'button', 'aria-label': '次の月', disabled: month >= thisMonth, onclick: () => { state.historyMonth = P.shiftMonth(month, 1); state.selectedCategory = null; render(); } }, '›')));
+
+  wrap.append(cityCard(sum, month, 'history'));
+
+  const list = state.txs.filter((t) => t.date.startsWith(month)).sort((a, b) => b.date.localeCompare(a.date));
+  const card = h('section', { class: 'card' }, h('h2', { class: 'card-title' }, '明細'));
+  if (!list.length) card.append(h('p', { class: 'muted small' }, 'この月の記録はありません。'));
+  let currentDay = '';
+  let dayBox = null;
+  for (const t of list) {
+    const day = t.date.slice(0, 10);
+    if (day !== currentDay) {
+      currentDay = day;
+      const total = list.filter((x) => x.date.startsWith(day)).reduce((a, x) => a + (x.amount || 0), 0);
+      card.append(h('div', { class: 'day-head' }, h('span', null, fmtDay(t.date)), h('span', null, yen(total))));
+      dayBox = h('div', { class: 'rows' });
+      card.append(dayBox);
+    }
+    dayBox.append(txRow(t));
+  }
+  wrap.append(card);
+  return wrap;
+}
+
+function openCategorySheet(name, month) {
+  const list = state.txs
+    .filter((t) => t.date.startsWith(month) && t.amount > 0 && (name === P.PENDING_LABEL ? t.status === 'pending' : t.status !== 'pending' && (t.category || P.FALLBACK_CATEGORY) === name))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const info = catInfo(name);
+  const total = list.reduce((a, t) => a + t.amount, 0);
+  const body = h('div', null,
+    h('h2', { class: 'sheet-title' }, `${info.emoji} ${name}`),
+    h('p', { class: 'muted small' }, `${fmtMonth(month)} · ${list.length} 件 · ${yen(total)}`));
+  const rows = h('div', { class: 'rows' });
+  for (const t of list) rows.append(h('div', null, h('div', { class: 'small faint' }, fmtDay(t.date)), txRow(t)));
+  body.append(rows);
+  body.append(h('div', { class: 'sheet-actions' },
+    h('button', { class: 'key light block', type: 'button', onclick: () => closeSheet() }, '閉じる'),
+    h('button', { class: 'key block', type: 'button', onclick: () => { closeSheet(); state.historyMonth = month; go('history'); } }, '履歴で見る')));
+  openSheet(body, () => {
+    if (state.selectedCategory === name) {
+      state.selectedCategory = null;
+      render();
+    }
+  });
+}
+
+// ---------- 設定 ----------
+
+function setItem(icon, title, text, onclick, extra = '') {
+  return h('button', { class: `set-item ${extra}`, type: 'button', onclick },
+    h('span', { class: 's-ic' }, icon),
+    h('div', null, h('div', { class: 's-title' }, title), h('div', { class: 's-text' }, text)),
+    h('span', { class: 'chev faint' }, '›'));
+}
+
+function viewSettings() {
+  const wrap = h('div', { class: 'stack' });
+  const last = state.meta.lastBackupAt ? fmtDay(P.toLocalString(new Date(state.meta.lastBackupAt))) : 'まだ';
+  const lastImport = state.meta.lastImportAt ? `${fmtDay(P.toLocalString(new Date(state.meta.lastImportAt)))} ${fmtTime(P.toLocalString(new Date(state.meta.lastImportAt)))}` : 'まだ';
+
+  wrap.append(h('section', { class: 'card' },
+    h('h2', { class: 'card-title' }, '自動で記録する'),
+    h('p', { class: 'card-sub' }, `最後の取り込み: ${lastImport}`),
+    h('div', { class: 'set-list', css: { 'margin-top': '12px' } },
+      setItem('🤖', '自動で記録する設定', 'Apple Pay・PayPay・夜のお知らせの作り方', () => openGuideSheet()),
+      setItem('📄', '記録ファイルを作る', 'ショートカットが書き込む inbox.txt を用意する', () => createInboxFile()),
+      setItem('📥', '記録ファイルを取り込む', 'inbox.txt を選ぶと未確認に並びます', () => $('#pick-inbox').click()),
+      setItem('🧾', 'CSV を取り込む', 'PayPay の取引履歴・カードの明細', () => $('#pick-csv').click()))));
+
+  wrap.append(h('section', { class: 'card' },
+    h('h2', { class: 'card-title' }, 'バックアップ'),
+    h('p', { class: 'card-sub' }, `最後のバックアップ: ${last}`),
+    h('div', { class: 'set-list', css: { 'margin-top': '12px' } },
+      setItem('💾', 'バックアップを書き出す', 'パスワードを付けると暗号化されます', () => openBackupSheet()),
+      setItem('♻️', 'バックアップから戻す', '今のデータは置き換わります', () => $('#pick-backup').click()))));
+
+  wrap.append(categoryEditor());
+
+  const safety = h('section', { class: 'card' }, h('h2', { class: 'card-title' }, '安全について'));
+  safety.append($('#tpl-safety').content.cloneNode(true));
+  wrap.append(safety);
+
+  wrap.append(h('section', { class: 'card' },
+    h('div', { class: 'set-list' },
+      setItem('🗑️', 'データをすべて消す', '記録・分類・覚えたお店を消します', () => wipeAll(), 'danger')),
+    h('p', { class: 'note', css: { 'text-align': 'center', 'margin-bottom': '0' } }, `家計簿 v${APP_VERSION} · 記録 ${state.txs.length} 件 · ${isStandalone() ? 'ホーム画面のアプリで動作中' : 'ブラウザで表示中'}`)));
+  return wrap;
+}
+
+function categoryEditor() {
+  const card = h('section', { class: 'card' },
+    h('h2', { class: 'card-title' }, '分類'),
+    h('p', { class: 'card-sub' }, '分類を消しても、過去の記録の分類名はそのまま残ります。'));
+  const list = h('div', { class: 'cat-edit', css: { 'margin-top': '10px' } });
+  for (const c of state.categories) {
+    list.append(h('div', { class: 'cat-line' },
+      h('span', { class: 'ce' }, c.emoji),
+      h('span', null, c.name),
+      c.name === P.FALLBACK_CATEGORY
+        ? h('span', { class: 'small faint' }, '固定')
+        : h('button', { class: 'link', type: 'button', css: { color: 'var(--danger)' }, onclick: () => removeCategory(c.name) }, '消す')));
+  }
+  const emoji = h('input', { type: 'text', placeholder: '🍰', maxlength: '4', 'aria-label': '絵文字' });
+  const name = h('input', { type: 'text', placeholder: '新しい分類（例: おやつ）', maxlength: '12', 'aria-label': '分類の名前' });
+  const add = h('button', { class: 'key small', type: 'button', onclick: () => addCategory(name.value, emoji.value) }, '追加');
+  card.append(list, h('div', { class: 'add-line field' }, emoji, name, add));
+  return card;
+}
+
+async function addCategory(rawName, rawEmoji) {
+  const name = P.nfkc(rawName).trim();
+  if (!name) return toast('分類の名前を入れてください');
+  if (catNames().includes(name) || name === P.PENDING_LABEL) return toast('同じ名前の分類があります');
+  const emoji = rawEmoji.trim() || '🏷️';
+  const others = state.categories.filter((c) => c.name !== P.FALLBACK_CATEGORY);
+  const fallback = state.categories.find((c) => c.name === P.FALLBACK_CATEGORY) || { name: P.FALLBACK_CATEGORY, emoji: '📦' };
+  state.categories = [...others, { name, emoji }, fallback];
+  await saveKV('categories', state.categories);
+  toast(`${emoji} ${name} を追加しました`);
+  render();
+}
+
+async function removeCategory(name) {
+  if (!window.confirm(`分類「${name}」を消しますか？（過去の記録はそのまま残ります）`)) return;
+  state.categories = state.categories.filter((c) => c.name !== name);
+  await saveKV('categories', state.categories);
+  render();
+}
+
+async function wipeAll() {
+  if (!window.confirm('家計簿のデータをすべて消します。元に戻せません。よろしいですか？')) return;
+  if (!window.confirm('本当に消しますか？ 先にバックアップを書き出すことをおすすめします。')) return;
+  await db.clearAll();
+  state.txs = [];
+  state.categories = P.DEFAULT_CATEGORIES;
+  state.methods = P.DEFAULT_METHODS;
+  state.learned = {};
+  state.meta = {};
+  state.imported = new Set();
+  toast('すべて消しました');
+  go('home');
+}
+
+function openGuideSheet() {
+  const body = h('div', null, h('h2', { class: 'sheet-title' }, '自動で記録する設定'));
+  body.append($('#tpl-guide').content.cloneNode(true));
+  body.append(h('div', { class: 'sheet-actions' },
+    h('button', { class: 'key light block', type: 'button', onclick: () => closeSheet() }, '閉じる'),
+    h('button', { class: 'key block', type: 'button', onclick: () => createInboxFile() }, '📄 記録ファイルを作る')));
+  openSheet(body);
+}
+
+// ---------- ファイルを渡す（共有シート → 「ファイルに保存」） ----------
+
+async function shareFile(file) {
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: file.name });
+      return true;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return false;
+      throw e;
+    }
+  }
+  const url = URL.createObjectURL(file);
+  const a = h('a', { href: url, download: file.name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return true;
+}
+
+async function createInboxFile() {
+  const text = '# 家計簿の記録ファイル。ショートカットが 1 行ずつ書き足します（この行は読み飛ばされます）。\n';
+  const file = new File([text], 'inbox.txt', { type: 'text/plain' });
+  try {
+    if (await shareFile(file)) toast('「このiPhone内」の「家計簿」フォルダに保存してください');
+  } catch (e) {
+    toast(`ファイルを渡せませんでした: ${e.message}`);
+  }
+}
+
+// ---------- 取り込み: ショートカットの記録ファイル ----------
+
+async function importInbox(file) {
+  const items = P.parseInbox(await file.text());
+  const fresh = items.filter((i) => !state.imported.has(i.key));
+  if (!fresh.length) {
+    toast(items.length ? '新しい記録はありません（すべて取り込み済み）' : '記録がまだありません');
+    return;
+  }
+  const now = Date.now();
+  const txs = fresh.map((i) => ({
+    id: newId(),
+    date: i.date,
+    amount: i.amount,
+    merchant: i.merchant,
+    method: i.method || 'Apple Pay',
+    category: '',
+    memo: i.memo,
+    status: 'pending',
+    source: 'shortcut',
+    createdAt: now,
+    updatedAt: now,
+  }));
+  await db.write([
+    ...txs.map((value) => ({ store: 'tx', type: 'put', value })),
+    ...fresh.map((i) => ({ store: 'imported', type: 'put', value: { key: i.key, at: now } })),
+  ]);
+  state.txs.push(...txs);
+  for (const i of fresh) state.imported.add(i.key);
+  state.meta.lastImportAt = now;
+  await saveMeta();
+  toast(`${txs.length} 件を取り込みました`);
+  go('pending');
+}
+
+// ---------- 取り込み: CSV ----------
+
+function decodeText(bytes) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder('shift_jis').decode(bytes);
+    } catch {
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+  }
+}
+
+async function importCsv(file) {
+  const rows = P.parseCSV(decodeText(new Uint8Array(await file.arrayBuffer())));
+  if (!rows.length) return toast('CSV が空でした');
+  const map = P.detectColumns(rows) || { headerRow: 0, date: -1, amount: -1, merchant: -1, type: -1, method: -1, source: '' };
+  openCsvSheet(file.name, rows, map);
+}
+
+function openCsvSheet(fileName, rows, map) {
+  const opts = { excludeCharge: true, defaultMethod: map.source === 'PayPay' ? 'PayPay' : 'クレジットカード' };
+  const header = map.headerRow >= 0 ? rows[map.headerRow] : null;
+  const width = Math.max(...rows.slice(0, 50).map((r) => r.length));
+  const colName = (i) => (header && header[i] ? `${header[i]}` : `${i + 1} 列目`);
+  let checked = new Map();
+  let cands = [];
+
+  const body = h('div', null,
+    h('h2', { class: 'sheet-title' }, '🧾 CSV の取り込み'),
+    h('p', { class: 'muted small' }, `${fileName} · ${rows.length} 行${map.source ? ` · ${map.source} の取引履歴として読み取りました` : ''}`));
+
+  const selects = {};
+  const mapGrid = h('div', { class: 'map-grid' });
+  const fields = [['date', '日付の列', true], ['amount', '金額の列', true], ['merchant', 'お店・内容の列', false], ['type', '取引の種類の列', false]];
+  for (const [key, label, required] of fields) {
+    const sel = h('select', { 'aria-label': label });
+    if (!required) sel.append(h('option', { value: '-1' }, '（使わない）'));
+    for (let i = 0; i < width; i++) sel.append(h('option', { value: String(i) }, colName(i)));
+    sel.value = String(map[key] ?? -1);
+    if (required && map[key] < 0) sel.value = '0';
+    sel.addEventListener('change', () => { map[key] = Number(sel.value); refresh(); });
+    selects[key] = sel;
+    mapGrid.append(h('label', { class: 'field' }, h('span', null, label), sel));
+  }
+  if (map.date < 0) map.date = 0;
+  if (map.amount < 0) map.amount = 0;
+
+  const methodInput = h('input', { type: 'text', value: opts.defaultMethod, 'aria-label': '支払い方法' });
+  methodInput.addEventListener('change', () => { opts.defaultMethod = methodInput.value.trim(); refresh(); });
+  const charge = h('input', { type: 'checkbox', checked: true });
+  charge.addEventListener('change', () => { opts.excludeCharge = charge.checked; refresh(); });
+
+  const counts = h('div', { class: 'counts' });
+  const listBox = h('div', { class: 'cand-list' });
+  const commit = h('button', { class: 'key block', type: 'button', onclick: () => commitCsv() }, '取り込む');
+
+  body.append(
+    h('details', null, h('summary', { class: 'small muted' }, '列の対応を確かめる・直す'), mapGrid),
+    h('label', { class: 'field' }, h('span', null, '支払い方法（CSV に列がないとき）'), methodInput),
+    h('label', { class: 'check' }, charge, 'チャージは除外する（カード明細と PayPay で二重に数えないため）'),
+    counts,
+    listBox,
+    h('div', { class: 'sheet-actions' },
+      h('button', { class: 'key light block', type: 'button', onclick: () => closeSheet() }, 'やめる'),
+      commit));
+
+  const STATUS_TEXT = { new: '新規', dup: '記録済みと同じ', imported: '取り込み済み', skip: '対象外' };
+
+  function refresh() {
+    const existing = state.txs.filter((t) => t.amount > 0);
+    cands = P.classifyCandidates(P.csvCandidates(rows, map, opts), existing, state.imported);
+    checked = new Map(cands.map((c) => [c.key, c.status === 'new']));
+    const tally = { new: 0, dup: 0, imported: 0, skip: 0 };
+    for (const c of cands) tally[c.status]++;
+    counts.replaceChildren(
+      h('span', { class: 'count new' }, `新規 ${tally.new}`),
+      h('span', { class: 'count dup' }, `記録済みと同じ ${tally.dup}`),
+      h('span', { class: 'count' }, `取り込み済み ${tally.imported}`),
+      h('span', { class: 'count' }, `対象外 ${tally.skip}`));
+    listBox.replaceChildren();
+    if (!cands.length) listBox.append(h('p', { class: 'muted small' }, '支出の行が見つかりません。上の「列の対応」を確かめてください。'));
+    for (const c of cands.slice(0, 500)) {
+      const box = h('input', { type: 'checkbox', checked: checked.get(c.key), disabled: c.status === 'imported', 'aria-label': `${c.merchant} を取り込む` });
+      const line = h('label', { class: `cand${checked.get(c.key) ? '' : ' off'}` }, box,
+        h('div', { css: { 'min-width': '0' } },
+          h('div', { class: 'c-title' }, c.merchant || '（内容なし）'),
+          h('div', { class: 'c-sub' }, [fmtDay(c.date), c.method, STATUS_TEXT[c.status], c.skip].filter(Boolean).join(' · '))),
+        h('div', { class: 'c-amt' }, c.amount ? yen(Math.abs(c.amount)) : '—'));
+      box.addEventListener('change', () => {
+        checked.set(c.key, box.checked);
+        line.classList.toggle('off', !box.checked);
+        updateCommit();
+      });
+      listBox.append(line);
+    }
+    updateCommit();
+  }
+
+  function updateCommit() {
+    const n = cands.filter((c) => checked.get(c.key) && c.status !== 'imported' && c.amount > 0).length;
+    commit.textContent = n ? `${n} 件を未確認に追加` : '取り込む行がありません';
+    commit.disabled = n === 0;
+  }
+
+  async function commitCsv() {
+    const now = Date.now();
+    const chosen = cands.filter((c) => checked.get(c.key) && c.status !== 'imported' && c.amount > 0);
+    const txs = chosen.map((c) => ({
+      id: newId(), date: c.date, amount: c.amount, merchant: c.merchant, method: c.method,
+      category: '', memo: c.type && c.type !== c.merchant ? c.type : '', status: 'pending', source: 'csv', createdAt: now, updatedAt: now,
+    }));
+    const keys = cands.filter((c) => c.status !== 'imported').map((c) => c.key);
+    await db.write([
+      ...txs.map((value) => ({ store: 'tx', type: 'put', value })),
+      ...keys.map((key) => ({ store: 'imported', type: 'put', value: { key, at: now } })),
+    ]);
+    state.txs.push(...txs);
+    for (const k of keys) state.imported.add(k);
+    state.meta.lastImportAt = now;
+    await saveMeta();
+    closeSheet();
+    toast(`${txs.length} 件を未確認に追加しました`);
+    go('pending');
+  }
+
+  refresh();
+  openSheet(body);
+}
+
+// ---------- バックアップ ----------
+
+function backupPayload() {
+  return {
+    tx: state.txs,
+    kv: [
+      { k: 'categories', v: state.categories },
+      { k: 'methods', v: state.methods },
+      { k: 'learned', v: state.learned },
+      { k: 'meta', v: state.meta },
+    ],
+    imported: [...state.imported].map((key) => ({ key })),
+  };
+}
+
+function openBackupSheet() {
+  const pass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: '空欄なら暗号化しない', 'aria-label': 'パスワード' });
+  const pass2 = h('input', { type: 'password', autocomplete: 'new-password', placeholder: 'もう一度', 'aria-label': 'パスワード（確認）' });
+  const status = h('p', { class: 'small muted' });
+  const make = h('button', { class: 'key block', type: 'button' }, 'バックアップを作る');
+  const save = h('button', { class: 'key ok block', type: 'button', hidden: true }, '💾 ファイルに保存');
+  let file = null;
+
+  make.addEventListener('click', async () => {
+    if (pass.value !== pass2.value) return toast('パスワードが一致しません');
+    make.disabled = true;
+    status.textContent = '作っています…';
+    try {
+      const text = await makeBackup(backupPayload(), pass.value);
+      const stamp = P.dayKey(new Date()).replace(/-/g, '');
+      file = new File([text], `kakeibo-backup-${stamp}.json`, { type: 'application/json' });
+      status.textContent = `準備ができました（${pass.value ? '暗号化あり' : '暗号化なし'}・${state.txs.length} 件）。保存先は「このiPhone内」がおすすめです。`;
+      make.hidden = true;
+      save.hidden = false;
+    } catch (e) {
+      status.textContent = `作れませんでした: ${e.message}`;
+      make.disabled = false;
+    }
+  });
+
+  // 共有シートはタップの直後に開く必要があるので、ファイルを先に作ってから別のボタンで渡す。
+  save.addEventListener('click', async () => {
+    try {
+      if (await shareFile(file)) {
+        state.meta.lastBackupAt = Date.now();
+        await saveMeta();
+        closeSheet();
+        toast('バックアップを書き出しました');
+        render();
+      }
+    } catch (e) {
+      toast(`保存できませんでした: ${e.message}`);
+    }
+  });
+
+  openSheet(h('div', null,
+    h('h2', { class: 'sheet-title' }, '💾 バックアップを書き出す'),
+    h('p', { class: 'muted small' }, 'パスワードを付けると、ファイルの中身が暗号化されます。パスワードを忘れると戻せないので注意してください。'),
+    h('label', { class: 'field' }, h('span', null, 'パスワード（任意）'), pass),
+    h('label', { class: 'field' }, h('span', null, 'パスワード（確認）'), pass2),
+    status,
+    h('div', { class: 'stack' }, make, save, h('button', { class: 'key light block', type: 'button', onclick: () => closeSheet() }, '閉じる'))));
+}
+
+async function restoreBackup(file) {
+  let obj;
+  try {
+    obj = parseBackupText(await file.text());
+  } catch (e) {
+    return toast(e.message);
+  }
+  const apply = async (data) => {
+    if (!window.confirm(`${data.tx.length} 件の記録で、今のデータを置き換えます。よろしいですか？`)) return;
+    await db.replaceAll(data);
+    await loadState();
+    toast('バックアップから戻しました');
+    go('home');
+  };
+  if (!obj.encrypted) {
+    try {
+      await apply(await openBackup(obj, ''));
+    } catch (e) {
+      toast(e.message);
+    }
+    return;
+  }
+  const pass = h('input', { type: 'password', autocomplete: 'current-password', 'aria-label': 'パスワード' });
+  const msg = h('p', { class: 'small muted' });
+  const ok = h('button', { class: 'key block', type: 'button' }, '戻す');
+  ok.addEventListener('click', async () => {
+    ok.disabled = true;
+    msg.textContent = '確かめています…';
+    let data;
+    try {
+      data = await openBackup(obj, pass.value);
+    } catch (e) {
+      msg.textContent = e.message;
+      ok.disabled = false;
+      return;
+    }
+    closeSheet();
+    try {
+      await apply(data);
+    } catch (e) {
+      toast(`戻せませんでした: ${e.message}`);
+    }
+  });
+  openSheet(h('div', null,
+    h('h2', { class: 'sheet-title' }, '♻️ バックアップから戻す'),
+    h('p', { class: 'muted small' }, 'このバックアップは暗号化されています。書き出したときのパスワードを入れてください。'),
+    h('label', { class: 'field' }, h('span', null, 'パスワード'), pass),
+    msg,
+    h('div', { class: 'sheet-actions' },
+      h('button', { class: 'key light block', type: 'button', onclick: () => closeSheet() }, 'やめる'),
+      ok)));
+}
+
+// ---------- 追加・編集シート ----------
+
+function openEditor(tx = null) {
+  const isNew = !tx;
+  const draft = tx
+    ? { ...tx }
+    : { id: newId(), date: P.toLocalString(new Date()), amount: null, merchant: '', method: state.meta.lastMethod || '現金', category: '', memo: '', status: 'confirmed', source: 'manual', createdAt: Date.now() };
+  let category = draft.category || suggestionFor(draft) || '';
+  let touchedCategory = Boolean(draft.category);
+
+  const amount = h('input', { class: 'big-amount', type: 'text', inputmode: 'numeric', pattern: '[0-9]*', placeholder: '0', value: draft.amount ? String(draft.amount) : (state.drafts.get(draft.id) || ''), 'aria-label': '金額' });
+  const date = h('input', { type: 'datetime-local', value: draft.date });
+  const merchant = h('input', { type: 'text', value: draft.merchant, placeholder: '例: セブン-イレブン', autocomplete: 'off' });
+  const method = h('select');
+  const methods = [...state.methods];
+  if (draft.method && !methods.includes(draft.method)) methods.unshift(draft.method);
+  for (const m of methods) method.append(h('option', { value: m }, m));
+  method.value = draft.method || methods[0];
+  const memo = h('input', { type: 'text', value: draft.memo || '', placeholder: '任意' });
+
+  const chips = h('div', { class: 'chips' });
+  const drawChips = () => {
+    chips.replaceChildren();
+    for (const c of state.categories) {
+      chips.append(h('button', {
+        class: `chip${c.name === category ? ' on' : ''}`,
+        type: 'button',
+        css: { '--c': categoryColor(c.name) },
+        onclick: () => { category = c.name; touchedCategory = true; drawChips(); },
+      }, `${c.emoji} ${c.name}`));
+    }
+  };
+  drawChips();
+  merchant.addEventListener('input', () => {
+    if (touchedCategory) return;
+    const s = P.suggestCategory(merchant.value, method.value, state.learned, catNames());
+    if (s && s !== category) { category = s; drawChips(); }
+  });
+
+  const save = async () => {
+    const value = P.parseAmount(amount.value);
+    if (!(value > 0)) {
+      toast('金額を入れてください');
+      amount.focus();
+      return;
+    }
+    const when = P.parseDate(date.value) || draft.date;
+    const next = {
+      ...draft,
+      amount: value,
+      date: when,
+      merchant: merchant.value.trim(),
+      method: method.value,
+      memo: memo.value.trim(),
+      category: category || P.FALLBACK_CATEGORY,
+      status: 'confirmed',
+      updatedAt: Date.now(),
+    };
+    await saveTxs([next]);
+    state.drafts.delete(next.id);
+    await learn(next.merchant, next.category);
+    state.meta.lastMethod = next.method;
+    await saveMeta();
+    closeSheet();
+    toast(isNew ? `${yen(value)} を記録しました` : '保存しました');
+    render();
+  };
+
+  const remove = async () => {
+    if (!window.confirm('この記録を削除しますか？')) return;
+    await deleteTx(draft.id);
+    closeSheet();
+    toast('削除しました');
+    render();
+  };
+
+  const title = isNew ? '✍️ 支出を追加' : draft.status === 'pending' ? '🚧 未確認の記録' : '記録を編集';
+  const body = h('div', null,
+    h('h2', { class: 'sheet-title' }, title),
+    h('label', { class: 'field' }, h('span', null, '金額（円）'), amount),
+    h('div', { class: 'field' }, h('span', null, '分類'), chips),
+    h('label', { class: 'field' }, h('span', null, 'お店・内容'), merchant),
+    h('div', { class: 'map-grid' },
+      h('label', { class: 'field' }, h('span', null, '日時'), date),
+      h('label', { class: 'field' }, h('span', null, '支払い方法'), method)),
+    h('label', { class: 'field' }, h('span', null, 'メモ'), memo),
+    h('div', { class: 'sheet-actions' },
+      isNew
+        ? h('button', { class: 'key light block', type: 'button', onclick: () => closeSheet() }, 'やめる')
+        : h('button', { class: 'key danger block', type: 'button', onclick: remove }, '削除'),
+      h('button', { class: 'key block', type: 'button', onclick: save }, draft.status === 'pending' ? '確定する' : '保存')));
+  openSheet(body);
+  if (isNew) setTimeout(() => amount.focus(), 250);
+}
+
+// ---------- シート ----------
+
+// 閉じたときの後始末は closeSheet の中で同期的に呼ぶ（dialog の close イベントは遅れて届くため使わない）。
+let onSheetClose = null;
+
+function openSheet(content, onClose = null) {
+  const sheet = $('#sheet');
+  if (sheet.open) closeSheet();
+  onSheetClose = onClose;
+  sheet.replaceChildren(h('div', { class: 'sheet-body' }, h('div', { class: 'grabber', 'aria-hidden': 'true' }), content));
+  sheet.showModal();
+}
+
+function closeSheet() {
+  const sheet = $('#sheet');
+  const cb = onSheetClose;
+  onSheetClose = null;
+  if (sheet.open) sheet.close();
+  if (cb) cb();
+}
+
+// ---------- 起動 ----------
+
+async function loadState() {
+  const [txs, kv, imported] = await Promise.all([db.getAll('tx'), db.getAll('kv'), db.getAll('imported')]);
+  const map = Object.fromEntries(kv.map((r) => [r.k, r.v]));
+  state.txs = txs;
+  state.categories = Array.isArray(map.categories) && map.categories.length ? map.categories : P.DEFAULT_CATEGORIES;
+  state.methods = Array.isArray(map.methods) && map.methods.length ? map.methods : P.DEFAULT_METHODS;
+  state.learned = map.learned || {};
+  state.meta = map.meta || {};
+  state.imported = new Set(imported.map((r) => r.key));
+}
+
+function bindChrome() {
+  for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => go(b.dataset.tab));
+  $('#fab').addEventListener('click', () => openEditor());
+
+  const sheet = $('#sheet');
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+  sheet.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    closeSheet();
+  });
+
+  const onPick = (id, handler) => {
+    const input = $(id);
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      input.value = '';
+      if (!file) return;
+      try {
+        await handler(file);
+      } catch (e) {
+        toast(`読み込めませんでした: ${e.message}`);
+      }
+    });
+  };
+  onPick('#pick-inbox', importInbox);
+  onPick('#pick-csv', importCsv);
+  onPick('#pick-backup', restoreBackup);
+}
+
+async function init() {
+  try {
+    if (navigator.storage && navigator.storage.persist) await navigator.storage.persist();
+  } catch {
+    // 永続化を頼めなくても動作は続ける
+  }
+  try {
+    await loadState();
+  } catch (e) {
+    $('#view').replaceChildren(h('div', { class: 'card empty' },
+      h('div', { class: 'e-ic' }, '⚠️'),
+      h('div', { class: 'e-title' }, 'データを開けませんでした'),
+      h('div', { class: 'e-text' }, `プライベートブラウズでは保存できません。ホーム画面のアプリから開き直してください。（${e.message}）`)));
+    return;
+  }
+  bindChrome();
+  render();
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+  }
+}
+
+init();

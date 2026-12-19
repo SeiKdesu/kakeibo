@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<!-- 通信を一切しない設定。ネットへの送信（fetch など）は connect-src 'none' でブラウザが止める。外部の画像・スクリプトも読み込まない。 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#eef1f6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e131b" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="家計簿">
+<meta name="format-detection" content="telephone=no">
+<title>家計簿</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="app.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <h1 id="title">家計簿</h1>
+    </div>
+    <span class="local-badge">🔒 端末の中だけ</span>
+  </header>
+  <main id="view" tabindex="-1">
+    <p class="boot">読み込み中…</p>
+  </main>
+</div>
+
+<nav class="tabbar" aria-label="画面の切り替え">
+  <button class="tab" type="button" data-tab="home"><span class="tab-ic" aria-hidden="true">🏙️</span><span class="tab-label">ホーム</span></button>
+  <button class="tab" type="button" data-tab="pending"><span class="tab-ic" aria-hidden="true">📥</span><span class="tab-label">未確認</span><span class="badge" id="badge" hidden></span></button>
+  <button class="fab" type="button" id="fab" aria-label="支出を手で追加"><span aria-hidden="true">＋</span></button>
+  <button class="tab" type="button" data-tab="history"><span class="tab-ic" aria-hidden="true">🗓️</span><span class="tab-label">履歴</span></button>
+  <button class="tab" type="button" data-tab="settings"><span class="tab-ic" aria-hidden="true">⚙️</span><span class="tab-label">設定</span></button>
+</nav>
+
+<dialog id="sheet" class="sheet"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<input type="file" id="pick-inbox" accept=".txt,text/plain" hidden>
+<input type="file" id="pick-csv" accept=".csv,.tsv,text/csv,text/plain" hidden>
+<input type="file" id="pick-backup" accept=".json,application/json" hidden>
+
+<template id="tpl-guide">
+  <div class="guide">
+    <p class="lead">払った瞬間に、iPhone の「ショートカット」アプリが記録ファイル（<b>inbox.txt</b>）に 1 行書き足します。家計簿を開いて「取り込み」を押すと、その行が「未確認」に並びます。</p>
+
+    <section class="step">
+      <h3><span class="num">1</span>記録ファイルを置く</h3>
+      <ol>
+        <li>下の「記録ファイルを作る」を押し、「ファイルに保存」を選びます。</li>
+        <li>保存先は <b>「このiPhone内」</b> にして、「家計簿」フォルダを作ってその中に保存します。</li>
+      </ol>
+      <p class="note">「iCloud Drive」に置くと Apple のサーバーにも保存されます。端末の中だけにしたいので「このiPhone内」を選んでください。</p>
+    </section>
+
+    <section class="step">
+      <h3><span class="num">2</span>Apple Pay（カード・Suica）を自動で記録</h3>
+      <ol>
+        <li>ショートカット App →「オートメーション」→ 右上の「＋」。</li>
+        <li>「ウォレット」を選び、記録したいカード（Suica も）を選択。「すぐに実行」にして「次へ」。</li>
+        <li>「新規の空のオートメーション」→ アクション「テキスト」を追加し、次の順に並べます（区切りは半角の <code>|</code>）。<br>
+          <code class="block">現在の日付|金額|加盟店|名前</code>
+          「金額」「加盟店」「名前」は、変数「ショートカットの入力」を入れてからタップすると選べます。</li>
+        <li>アクション「テキストファイルに追加」を追加し、追加先に <b>inbox.txt</b> を選びます。「新しい行を作成」はオン。</li>
+      </ol>
+    </section>
+
+    <section class="step">
+      <h3><span class="num">3</span>PayPay で払ったら金額だけ入れる</h3>
+      <ol>
+        <li>「オートメーション」→「＋」→「App」→ PayPay を選び、「閉じている」だけにチェック。「すぐに実行」。</li>
+        <li>アクション「入力を要求」（種類は「数字」、質問は「PayPayでいくら払った？」）。</li>
+        <li>アクション「テキスト」に <code class="block">現在の日付|入力された内容||PayPay</code></li>
+        <li>アクション「テキストファイルに追加」で、追加先に同じ <b>inbox.txt</b> を選ぶ。</li>
+      </ol>
+      <p class="note">払っていないときは、出てきた入力欄で「キャンセル」を押せば何も記録されません。</p>
+    </section>
+
+    <section class="step">
+      <h3><span class="num">4</span>夜にお知らせ</h3>
+      <ol>
+        <li>「オートメーション」→「＋」→「時刻」→ 21:00・毎日。「すぐに実行」。</li>
+        <li>アクション「通知を表示」に「今日の支払いを家計簿で確認しよう」。</li>
+      </ol>
+    </section>
+
+    <section class="step">
+      <h3><span class="num">5</span>月に 1 回、PayPay の明細で漏れを埋める</h3>
+      <ol>
+        <li>PayPay アプリの取引履歴 →「取引履歴のダウンロード」で CSV を作る（リンクは 24 時間で切れます）。</li>
+        <li>この家計簿の「設定」→「CSV を取り込む」。すでに記録した支払いは自動で外れます。</li>
+      </ol>
+    </section>
+
+    <p class="note">ショートカット App の表示名は iOS の版で少し違うことがあります。見つからないときは英語名（Text / Append to Text File / Ask for Input / Show Notification）でも探せます。</p>
+  </div>
+</template>
+
+<template id="tpl-safety">
+  <ul class="safety">
+    <li><b>通信しません。</b>このアプリは外への通信をブラウザの設定（CSP）で禁止しています。家計簿のデータを送る仕組み自体がありません。</li>
+    <li><b>データは iPhone の中だけ。</b>ホーム画面に追加したアプリの保存領域にあります。パスワードやカード番号は一切扱いません。</li>
+    <li><b>Safari とは別の保存場所です。</b>Safari で開いたページとホーム画面のアプリはデータが共有されません。いつもホーム画面から開いてください。</li>
+    <li><b>アプリを削除するとデータも消えます。</b>月に 1 回はバックアップを書き出してください。パスワードを付けると暗号化されます。</li>
+    <li><b>プログラムは GitHub Pages から配信しています。</b>配信されるのはプログラムだけで、データは載りません。GitHub アカウントの 2 段階認証は必ずオンに。</li>
+  </ul>
+</template>
+</body>
+</html>

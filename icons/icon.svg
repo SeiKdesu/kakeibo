@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3a6bff"/>
+      <stop offset="1" stop-color="#5b3df5"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.3" cy="0.2" r="0.7">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect width="512" height="512" fill="url(#glow)"/>
+  <!-- 地面の台 -->
+  <polygon points="256,268 436,358 256,448 76,358" fill="#2b3645"/>
+  <polygon points="76,358 256,448 256,474 76,384" fill="#1f2834"/>
+  <polygon points="256,448 436,358 436,384 256,474" fill="#18202a"/>
+  <!-- 奥のビル（高い・青） -->
+  <polygon points="226,190 271,212 271,352 226,330" fill="#3b82f6"/>
+  <polygon points="271,212 316,190 316,330 271,352" fill="#2a5fb8"/>
+  <polygon points="226,190 271,168 316,190 271,212" fill="#8fb6ff"/>
+  <!-- 左のビル（中・黄） -->
+  <polygon points="136,262 181,284 181,384 136,362" fill="#f59e0b"/>
+  <polygon points="181,284 226,262 226,362 181,384" fill="#b9760a"/>
+  <polygon points="136,262 181,240 226,262 181,284" fill="#ffd27a"/>
+  <!-- 右のビル（低い・緑） -->
+  <polygon points="286,302 331,324 331,394 286,372" fill="#10b981"/>
+  <polygon points="331,324 376,302 376,372 331,394" fill="#0b8a60"/>
+  <polygon points="286,302 331,280 376,302 331,324" fill="#7fe3c1"/>
+  <!-- 円の印 -->
+  <text x="256" y="128" text-anchor="middle" font-family="-apple-system, Helvetica, sans-serif" font-size="96" font-weight="800" fill="#ffffff" fill-opacity="0.95">¥</text>
+</svg>

@@ -1,0 +1,205 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as P from '../js/parse.js';
+
+test('parseAmount: 記号・カンマ・全角・マイナス', () => {
+  assert.equal(P.parseAmount('¥1,200'), 1200);
+  assert.equal(P.parseAmount('JP¥1,200.00'), 1200);
+  assert.equal(P.parseAmount('１，２００円'), 1200);
+  assert.equal(P.parseAmount('-500'), -500);
+  assert.equal(P.parseAmount('－500'), -500);
+  assert.equal(P.parseAmount('-'), null);
+  assert.equal(P.parseAmount(''), null);
+  assert.equal(P.parseAmount(null), null);
+});
+
+test('parseDate: ショートカットと CSV のいろいろな書き方', () => {
+  assert.equal(P.parseDate('2026/12/19 10:30'), '2026-12-19T10:30');
+  assert.equal(P.parseDate('2026/12/19'), '2026-12-19T00:00');
+  assert.equal(P.parseDate('2026年12月19日 10:30'), '2026-12-19T10:30');
+  assert.equal(P.parseDate('2026年12月19日(土) 午後3:05'), '2026-12-19T15:05');
+  assert.equal(P.parseDate('2026/12/19 午前12:10'), '2026-12-19T00:10');
+  assert.equal(P.parseDate('2026-12-19T10:30'), '2026-12-19T10:30');
+  assert.equal(P.parseDate('20261219'), '2026-12-19T00:00');
+  assert.equal(P.parseDate('２０２６/１２/１９ １０:３０'), '2026-12-19T10:30');
+  assert.equal(P.parseDate('2026/02/31'), null);
+  assert.equal(P.parseDate('セブン'), null);
+  assert.equal(P.parseDate(''), null);
+});
+
+test('parseDate: 時差つき ISO 8601 は端末の時刻に直す', () => {
+  const s = '2026-12-19T10:30:00+09:00';
+  const expected = P.toLocalString(new Date(s));
+  assert.equal(P.parseDate(s), expected);
+  assert.equal(P.parseDate('2026-12-19T01:30:00Z'), P.toLocalString(new Date('2026-12-19T01:30:00Z')));
+});
+
+test('parseInbox: 4 項目・金額なし・説明行・読めない行', () => {
+  const now = new Date(2026, 11, 19, 21, 0);
+  const text = [
+    '# 家計簿の記録ファイル',
+    '2026/12/19 10:30|¥1,200|セブン-イレブン 渋谷店|楽天カード',
+    '2026/12/19 12:00|860||PayPay',
+    '2026/12/19 18:00||モバイルSuica|Suica',
+    'こわれた行',
+    '',
+  ].join('\n');
+  const items = P.parseInbox(text, now);
+  assert.equal(items.length, 4);
+  assert.deepEqual(
+    { date: items[0].date, amount: items[0].amount, merchant: items[0].merchant, method: items[0].method },
+    { date: '2026-12-19T10:30', amount: 1200, merchant: 'セブン-イレブン 渋谷店', method: '楽天カード' },
+  );
+  assert.equal(items[1].amount, 860);
+  assert.equal(items[1].merchant, '');
+  assert.equal(items[1].method, 'PayPay');
+  assert.equal(items[2].amount, null);
+  assert.equal(items[3].date, '2026-12-19T21:00');
+  assert.match(items[3].memo, /読み取れなかった行/);
+});
+
+test('parseInbox: 同じ行が 2 回あっても別の記録として数える', () => {
+  const line = '2026/12/19 10:30|150|自販機|Suica';
+  const items = P.parseInbox(`${line}\n${line}\n`);
+  assert.equal(items.length, 2);
+  assert.notEqual(items[0].key, items[1].key);
+  const again = P.parseInbox(`${line}\n${line}\n${line}\n`);
+  assert.equal(again[0].key, items[0].key);
+  assert.equal(again[1].key, items[1].key);
+});
+
+test('suggestCategory: 覚えた店 → 決まり文句 → なし', () => {
+  const learned = P.learnCategory({}, 'パン屋さんA 本店', '外食');
+  assert.equal(P.suggestCategory('パン屋さんA 本店', '', learned), '外食');
+  assert.equal(P.suggestCategory('パン屋さんA 駅前店', '', learned), '外食');
+  assert.equal(P.suggestCategory('ｾﾌﾞﾝｲﾚﾌﾞﾝ', ''), '食費');
+  assert.equal(P.suggestCategory('スターバックス 渋谷', ''), '外食');
+  assert.equal(P.suggestCategory('', 'モバイルSuica'), '交通');
+  assert.equal(P.suggestCategory('セブン-イレブン', 'Suica'), '食費');
+  assert.equal(P.suggestCategory('よくわからない店', ''), null);
+  assert.equal(P.suggestCategory('ローソン', '', {}, ['外食']), null);
+});
+
+const PAYPAY_CSV = [
+  '取引日,出金金額（円）,入金金額（円）,海外出金金額,通貨,変換レート（円）,利用国,取引内容,取引先,取引方法,支払い区分,利用者,取引番号',
+  '2026/12/01 08:12:00,"1,200",-,-,-,-,-,支払い,セブン-イレブン 渋谷店,PayPay残高,-,-,0001',
+  '2026/12/02 12:30:00,-,"5,000",-,-,-,-,チャージ,三井住友銀行,銀行口座,-,-,0002',
+  '2026/12/03 19:45:00,880,-,-,-,-,-,支払い,すき家,PayPayカード,-,-,0003',
+  '2026/12/04 09:00:00,300,-,-,-,-,-,送金,友だち,PayPay残高,-,-,0004',
+].join('\r\n');
+
+test('detectColumns: PayPay の取引履歴', () => {
+  const rows = P.parseCSV(PAYPAY_CSV);
+  const map = P.detectColumns(rows);
+  assert.equal(map.headerRow, 0);
+  assert.equal(map.date, 0);
+  assert.equal(map.amount, 1);
+  assert.equal(map.type, 7);
+  assert.equal(map.merchant, 8);
+  assert.equal(map.method, 9);
+  assert.equal(map.source, 'PayPay');
+});
+
+test('csvCandidates: 入金は対象外、支払いと送金は候補', () => {
+  const rows = P.parseCSV(PAYPAY_CSV);
+  const map = P.detectColumns(rows);
+  const c = P.csvCandidates(rows, map, { defaultMethod: 'PayPay' });
+  assert.equal(c.length, 4);
+  assert.deepEqual(c.map((x) => x.amount), [1200, null, 880, 300]);
+  assert.equal(c[0].skip, '');
+  assert.equal(c[0].merchant, 'セブン-イレブン 渋谷店');
+  assert.equal(c[0].method, 'PayPay残高');
+  assert.equal(c[0].date, '2026-12-01T08:12');
+  assert.notEqual(c[1].skip, '');
+  assert.equal(c[2].method, 'PayPayカード');
+  assert.equal(c[3].skip, '');
+});
+
+test('detectColumns: カード明細（見出し前に前置きの行がある）', () => {
+  const csv = [
+    'カード名称,楽天カード',
+    '',
+    '利用日,利用店名・商品名,利用者,支払方法,利用金額,支払手数料,支払総額',
+    '2026/12/05,ﾛｰｿﾝ ｼﾌﾞﾔ,本人,1回払い,540,0,540',
+    '2026/12/06,ＰａｙＰａｙチャージ,本人,1回払い,3000,0,3000',
+    '2026/12/07,ｱﾏｿﾞﾝ,本人,1回払い,-1200,0,-1200',
+  ].join('\n');
+  const rows = P.parseCSV(csv);
+  const map = P.detectColumns(rows);
+  assert.equal(map.headerRow, 1);
+  assert.equal(map.date, 0);
+  assert.equal(map.merchant, 1);
+  assert.equal(map.amount, 4);
+  assert.equal(map.method, 3);
+  const c = P.csvCandidates(rows, map, { excludeCharge: true });
+  assert.equal(c.length, 3);
+  assert.equal(c[0].skip, '');
+  assert.equal(c[0].merchant, 'ローソン シブヤ');
+  assert.match(c[1].skip, /チャージ/);
+  assert.match(c[2].skip, /返金/);
+  const noExclude = P.csvCandidates(rows, map, { excludeCharge: false });
+  assert.equal(noExclude[1].skip, '');
+});
+
+test('detectColumns: 見出しのない明細は中身から推測する', () => {
+  const csv = [
+    '山田 太郎 様,1234-****-****-5678,Visa',
+    '2026/12/01,セブン-イレブン,1200,1,1,1200,',
+    '2026/12/02,東京メトロ,180,1,1,180,',
+    '2026/12/03,ユニクロ,3990,1,1,3990,',
+  ].join('\n');
+  const rows = P.parseCSV(csv);
+  const map = P.detectColumns(rows);
+  assert.equal(map.date, 0);
+  assert.equal(map.merchant, 1);
+  assert.equal(map.amount, 2);
+  assert.equal(map.headerRow, 0);
+  const c = P.csvCandidates(rows, map);
+  assert.deepEqual(c.map((x) => x.amount), [1200, 180, 3990]);
+});
+
+test('parseCSV: 引用符・改行入りの欄・タブ区切り', () => {
+  const rows = P.parseCSV('a,"b,c","d ""e"""\r\n1,"2\n3",4\n');
+  assert.deepEqual(rows, [['a', 'b,c', 'd "e"'], ['1', '2\n3', '4']]);
+  const tsv = P.parseCSV('日付\t金額\n2026/12/01\t100\n');
+  assert.deepEqual(tsv, [['日付', '金額'], ['2026/12/01', '100']]);
+});
+
+test('classifyCandidates: 取り込み済み・対象外・記録済みと同じ（1 対 1）・新規', () => {
+  const existing = [
+    { id: 'a', date: '2026-12-01T08:12', amount: 1200 },
+    { id: 'b', date: '2026-12-03T23:50', amount: 150 },
+  ];
+  const cands = [
+    { key: 'k1', date: '2026-12-01T00:00', amount: 1200, skip: '' },
+    { key: 'k2', date: '2026-12-04T00:00', amount: 150, skip: '' },
+    { key: 'k3', date: '2026-12-04T00:00', amount: 150, skip: '' },
+    { key: 'k4', date: '2026-12-06T00:00', amount: 999, skip: '' },
+    { key: 'k5', date: '2026-12-06T00:00', amount: 0, skip: '出金なし' },
+    { key: 'k6', date: '2026-12-07T00:00', amount: 10, skip: '' },
+  ];
+  const out = P.classifyCandidates(cands, existing, new Set(['k6']));
+  assert.deepEqual(out.map((c) => c.status), ['dup', 'dup', 'new', 'new', 'skip', 'imported']);
+  assert.equal(out[0].dupOf, 'a');
+  assert.equal(out[1].dupOf, 'b');
+});
+
+test('summarize: 月の合計、未確認は別の棟', () => {
+  const txs = [
+    { date: '2026-12-01T10:00', amount: 1000, category: '食費', status: 'confirmed' },
+    { date: '2026-12-02T10:00', amount: 500, category: '食費', status: 'confirmed' },
+    { date: '2026-12-03T10:00', amount: 2000, category: '交通', status: 'confirmed' },
+    { date: '2026-12-04T10:00', amount: 300, category: '', status: 'pending' },
+    { date: '2026-12-05T10:00', amount: null, category: '', status: 'pending' },
+    { date: '2026-11-30T10:00', amount: 9999, category: '食費', status: 'confirmed' },
+  ];
+  const s = P.summarize(txs, '2026-12');
+  assert.equal(s.total, 3800);
+  assert.equal(s.count, 4);
+  assert.deepEqual(s.byCategory.map((g) => [g.name, g.amount, g.count]), [['交通', 2000, 1], ['食費', 1500, 2], ['未確認', 300, 1]]);
+});
+
+test('shiftMonth: 年をまたぐ', () => {
+  assert.equal(P.shiftMonth('2026-01', -1), '2025-12');
+  assert.equal(P.shiftMonth('2026-12', 1), '2027-01');
+});
