@@ -11,6 +11,7 @@ export const DEFAULT_CATEGORIES = [
   { name: '交際費', emoji: '🎁' },
   { name: '医療', emoji: '🏥' },
   { name: '通信', emoji: '📱' },
+  { name: '情報', emoji: '💻' },
   { name: '住まい・光熱', emoji: '🏠' },
   { name: '教育・本', emoji: '📚' },
   { name: '旅行', emoji: '🧳' },
@@ -161,25 +162,52 @@ export function learnCategory(learned, merchant, category) {
 // カード明細の半角カナは NFKC で全角になるので、全角だけで書けばよい。
 const RULES = [
   [/セブン-?イレブン|seven-?eleven|7-eleven|ローソン|lawson|ファミリーマート|ファミマ|familymart|ミニストップ|ministop|デイリーヤマザキ|ニューデイズ|newdays|セイコーマート|ポプラ|コストコ|costco/i, '食費'],
-  [/イオン|aeon|西友|seiyu|イトーヨーカドー|ヨーカドー|まいばすけっと|業務スーパー|オーケー|成城石井|マルエツ|サミット|ヤオコー|ベルク|ロピア|ライフ|コープ|生協|スーパー|マーケット|ベーカリー/i, '食費'],
-  [/マクドナルド|mcdonald|スターバックス|starbucks|ドトール|doutor|タリーズ|tully|コメダ|すき家|吉野家|松屋|なか卯|サイゼリヤ|ガスト|ジョナサン|デニーズ|くら寿司|スシロー|はま寿司|ケンタッキー|モスバーガー|ミスタードーナツ|丸亀|日高屋|大戸屋|カフェ|cafe|coffee|コーヒー|レストラン|食堂|ショクドウ|居酒屋|ラーメン|らーめん|うどん|焼肉|焼鳥|焼き鳥|ヤキトリ|寿司|もんじゃ|お好み焼|ゴンチャ|gong ?cha|オオトヤ|マルガメ|ダイニング|dining|uber ?eats|出前館|wolt/i, '外食'],
-  [/suica|pasmo|icoca|manaca|toica|kitaca|sugoca|nimoca|はやかけん|^jr|jr東日本|jr東海|jr西日本|鉄道|電鉄|メトロ|地下鉄|バス|タクシー|taxi|新幹線|駐車|パーキング|eneos|出光|コスモ石油|ガソリン|高速道路|スカイライナー|京成|京急|小田急|オダキユ|東急|阪急電|阪神電|近鉄|名鉄|羽田|成田空港|空港|jal\d|日本航空|全日空|didi|\bflix|s\.ride|go タクシー/i, '交通'],
-  [/ホテル|hotel|旅館|宿|オヤド|東横イン|トウヨコイン|toyoko|booking\.com|ブッキング|楽天トラベル|ラクテントラベル|じゃらん|agoda|airbnb|expedia|リゾート|resort/i, '旅行'],
-  [/マツモトキヨシ|マツキヨ|ウエルシア|ツルハ|スギ薬局|ココカラ|サンドラッグ|クリエイト|ドラッグ|ダイソー|daiso|qoo10|キューテン|amazon|アマゾン|セリア|キャンドゥ|ニトリ|無印|muji|ロフト|loft|ハンズ|ホームセンター|カインズ|コーナン|ビックカメラ|ヨドバシ/i, '日用品'],
+  [/イオン|aeon|西友|seiyu|イトーヨーカドー|ヨーカドー|まいばすけっと|業務スーパー|supermarket|supermercato|carrefour|lidl|monoprix|boulangerie|bakery|オーケー|成城石井|マルエツ|サミット|ヤオコー|ベルク|ロピア|ライフ|コープ|生協|スーパー|マーケット|ベーカリー/i, '食費'],
+  [/マクドナルド|mcdonald|スターバックス|starbucks|ドトール|doutor|タリーズ|tully|コメダ|すき家|吉野家|松屋|なか卯|サイゼリヤ|ガスト|ジョナサン|デニーズ|くら寿司|スシロー|はま寿司|ケンタッキー|モスバーガー|ミスタードーナツ|丸亀|日高屋|大戸屋|カフェ|cafe|coffee|コーヒー|レストラン|食堂|ショクドウ|居酒屋|ラーメン|らーめん|うどん|焼肉|焼鳥|焼き鳥|ヤキトリ|寿司|もんじゃ|お好み焼|ゴンチャ|gong ?cha|オオトヤ|マルガメ|ダイニング|dining|uber ?eats|出前館|wolt|ristorante|restaurant|brasserie|bistro|trattoria|osteria|pizzeria|ロイヤルホスト|珈琲|麺|モンジャ|やきとり|中華|チュウカ|鍋|ナベドコロ|ダイニー|dinii|meituan/i, '外食'],
+  [/suica|pasmo|icoca|manaca|toica|kitaca|sugoca|nimoca|はやかけん|^jr|jr東日本|jr東海|jr西日本|鉄道|電鉄|メトロ|地下鉄|バス|タクシー|taxi|新幹線|駐車|パーキング|eneos|出光|コスモ石油|ガソリン|高速道路|スカイライナー|京成|京急|小田急|オダキユ|東急|阪急電|阪神電|近鉄|名鉄|羽田|成田空港|空港|jal\d|日本航空|全日空|didi|\bflix|s\.ride|go タクシー|uber(?! ?eats)|ubr\*|\brail|railway|trenitalia|italo|sncf|\bmetro/i, '交通'],
+  [/ホテル|hotel|旅館|宿|オヤド|東横イン|トウヨコイン|toyoko|booking\.com|ブッキング|楽天トラベル|ラクテントラベル|じゃらん|agoda|airbnb|expedia|リゾート|resort|hostel|ホステル|willer|ウィラー|travel|トラベル/i, '旅行'],
+  [/マツモトキヨシ|マツキヨ|ウエルシア|ツルハ|スギ薬局|ココカラ|サンドラッグ|クリエイト|ドラッグ|ダイソー|daiso|qoo10|キューテン|amazon|アマゾン|ららぽーと|ショッピングカン|ヤフーショッピング|yahoo!ショッピング|line ?ec|ラインイーシー|楽天市場|セリア|キャンドゥ|ニトリ|無印|muji|ロフト|loft|ハンズ|ホームセンター|カインズ|コーナン|ビックカメラ|ヨドバシ/i, '日用品'],
   [/ユニクロ|uniqlo|ジーユー|zara|h&m|しまむら|美容|ヘア|サロン|ネイル|コスメ|理容/i, '衣服・美容'],
   [/docomo|ドコモ|kddi|softbank|ソフトバンク|楽天モバイル|ahamo|povo|linemo|ワイモバイル|y!mobile|uqモバイル|nuro|光回線|プロバイダ/i, '通信'],
+  [/anthropic|claude\.ai|openai|chatgpt|google ?\*|google (one|cloud|workspace|play)|colab|openrouter|github|gitlab|\baws\b|amazon web services|azure|microsoft|notion|adobe|figma|cursor|dropbox|evernote|zoom\.us|slack|canva|perplexity|deepl|icloud|apple\.com\/jp|xserver|エックスサーバー|さくらインターネット|conoha|お名前\.com|ドメイン/i, '情報'],
   [/電力|でんき|電気料金|ガス料金|東京ガス|大阪ガス|水道|家賃|管理費/i, '住まい・光熱'],
   [/病院|クリニック|医院|歯科|調剤|薬局/i, '医療'],
-  [/書店|ブックオフ|紀伊國屋|丸善|ジュンク堂|蔦屋|tsutaya|kindle|udemy/i, '教育・本'],
-  [/netflix|spotify|apple\.com\/bill|itunes|nintendo|任天堂|playstation|steam|映画|シネマ|カラオケ|ゲーム|youtube|dazn|hulu|u-next|abema/i, '趣味・娯楽'],
+  [/university|college|試験|シケン|学会|ガッカイ|ucertify|coursera|書店|ブックオフ|紀伊國屋|丸善|ジュンク堂|蔦屋|tsutaya|kindle|udemy/i, '教育・本'],
+  [/netflix|spotify|apple\.com\/bill|itunes|nintendo|任天堂|playstation|steam|映画|シネマ|カラオケ|温泉|源泉|湯けむり|銭湯|サウナ|ゲーム|youtube|dazn|hulu|u-next|abema/i, '趣味・娯楽'],
 ];
 
 const FOLDED_RULES = RULES.map(([re, cat]) => [new RegExp(foldKana(re.source), re.flags), cat]);
 
+// 新しく増えた分類。前の版から使っている人の分類一覧にも、「その他」の前に足す。
+export const ADDED_CATEGORIES = ['旅行', '情報'];
+export function withAddedCategories(categories) {
+  const names = new Set(categories.map((c) => c.name));
+  const add = DEFAULT_CATEGORIES.filter((c) => ADDED_CATEGORIES.includes(c.name) && !names.has(c.name));
+  if (!add.length) return categories;
+  const others = categories.filter((c) => c.name !== FALLBACK_CATEGORY);
+  const fallback = categories.filter((c) => c.name === FALLBACK_CATEGORY);
+  return [...others, ...add, ...fallback];
+}
+
+// 「その他」で確定した記録を、店名の決まり文句や自分で覚えさせた分類で振り分け直す。
+// 「その他」として覚えた店の記憶は使わない。戻り値は [記録, 新しい分類] の組。
+export function regroupFallback(txs, learned = {}, valid = null) {
+  const useful = Object.fromEntries(Object.entries(learned).filter(([, v]) => v !== FALLBACK_CATEGORY));
+  const out = [];
+  for (const t of txs) {
+    if (t.status !== 'confirmed' || t.category !== FALLBACK_CATEGORY) continue;
+    const next = suggestCategory(t.merchant, t.method, useful, valid, t.memo);
+    if (next && next !== FALLBACK_CATEGORY) out.push([t, next]);
+  }
+  return out;
+}
+
 // まず自分で確定した店の記憶、なければ店名の決まり文句から分類を推定する。
-export function suggestCategory(merchant, method, learned = {}, valid = null) {
+// hint: CSV の「取引内容」など（PayPay の「送った金額」なら人への送金として交際費をすすめる）。
+export function suggestCategory(merchant, method, learned = {}, valid = null, hint = '') {
   const ok = (c) => Boolean(c) && (!valid || valid.includes(c));
   for (const k of merchantKeys(merchant)) if (ok(learned[k])) return learned[k];
+  if (hint && isTransfer(hint) && ok('交際費')) return '交際費';
   const text = `${normMerchant(merchant)} ${normMerchant(method)}`.trim();
   if (!text) return null;
   for (const [re, cat] of FOLDED_RULES) if (re.test(text) && ok(cat)) return cat;

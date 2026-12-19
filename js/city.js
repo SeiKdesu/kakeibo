@@ -17,6 +17,8 @@ const PALETTE = {
   通信: '#6366f1',
   '住まい・光熱': '#84cc16',
   '教育・本': '#0ea5e9',
+  旅行: '#0891b2',
+  情報: '#c026d3',
   その他: '#64748b',
   未確認: '#94a3b8',
 };
@@ -214,4 +216,47 @@ export function renderCity(container, groups, { id = 'city', selected = null, on
   if (!reduce) requestAnimationFrame(step);
   memory.set(id, new Map(builds.map((b) => [b.name, b.to])));
   return root;
+}
+
+// 1 年の月ごとの支出を、立体の棒（1 か月 = 1 本）で並べる。棒の上に金額、下に月を書く。
+const short = (n) => (n >= 10000 ? `${(n / 10000).toFixed(n >= 100000 ? 0 : 1)}万` : n > 0 ? `${Math.round(n / 1000) || '<1'}千` : '');
+
+export function renderMonthBars(container, months, { selected = null, onSelect = null } = {}) {
+  container.replaceChildren();
+  const W = 360, H = 210, LEFT = 6, BASE = 176, TOP = 34, D = 7;
+  const n = months.length;
+  const slot = (W - LEFT * 2 - D) / n;
+  const bw = Math.min(20, slot * 0.62);
+  const max = Math.max(1, ...months.map((m) => m.amount));
+  const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, class: 'bars-svg', role: 'img', 'aria-label': '月ごとの支出の棒グラフ' });
+  // 床
+  root.append(svg('polygon', { class: 'bars-floor', points: points([[LEFT, BASE], [W - LEFT - D, BASE], [W - LEFT, BASE - D], [LEFT + D, BASE - D]]) }));
+  months.forEach((m, i) => {
+    const x = LEFT + slot * i + (slot - bw) / 2;
+    const h = m.amount > 0 ? Math.max(3, ((BASE - TOP) * m.amount) / max) : 0;
+    const g = svg('g', { class: `bar${m.key === selected ? ' selected' : ''}${m.future ? ' future' : ''}`, tabindex: onSelect && !m.future ? '0' : null, role: onSelect ? 'button' : null, 'aria-label': `${m.label} ${yen(m.amount)}` });
+    const base = m.key === selected ? '#2b5cff' : '#5b7cff';
+    if (h > 0) {
+      const y = BASE - h;
+      g.append(
+        svg('polygon', { points: points([[x + bw, y], [x + bw + D, y - D], [x + bw + D, BASE - D], [x + bw, BASE]]), fill: shade(base, 0, 0.35) }),
+        svg('polygon', { points: points([[x, y], [x + D, y - D], [x + bw + D, y - D], [x + bw, y]]), fill: shade(base, 255, 0.45) }),
+        svg('rect', { x: fmt(x), y: fmt(y), width: fmt(bw), height: fmt(h), fill: base }),
+      );
+      const t = svg('text', { x: fmt(x + bw / 2 + D / 2), y: fmt(y - D - 4), class: 'bar-amt', 'text-anchor': 'middle' });
+      t.textContent = short(m.amount);
+      g.append(t);
+    }
+    const lab = svg('text', { x: fmt(x + bw / 2), y: BASE + 18, class: 'bar-month', 'text-anchor': 'middle' });
+    lab.textContent = m.label;
+    g.append(lab);
+    // 押しやすいように、列全体を押せる透明の板を置く
+    g.append(svg('rect', { x: fmt(LEFT + slot * i), y: 0, width: fmt(slot), height: H, fill: 'transparent' }));
+    if (onSelect && !m.future) {
+      g.addEventListener('click', () => onSelect(m.key));
+      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelect(m.key); } });
+    }
+    root.append(g);
+  });
+  container.append(root);
 }

@@ -290,3 +290,46 @@ test('カード明細: 未確定の形式（ご本人・支払月つき）', () 
   const c = P.csvCandidates(rows, map);
   assert.deepEqual(c.map((x) => [x.date, x.amount, x.merchant]), [['2026-12-13T00:00', 3000, 'テスト商店'], ['2026-12-01T00:00', 4080, 'Qoo10']]);
 });
+
+test('情報: ネットのサービス・サブスクを振り分ける', () => {
+  for (const m of ['ANTHROPIC* CLAUDE SUB / SAN FRANCISCO', 'OPENAI *CHATGPT SUBSCR / OPENAI.COM', 'GOOGLE*COLAB', 'OPENROUTER INC / OPENROUTER.AI', 'APPLE.COM/JP', 'CLAUDE.AI SUBSCRIPTION']) {
+    assert.equal(P.suggestCategory(m, ''), '情報', m);
+  }
+  assert.equal(P.suggestCategory('ソフトバンク', ''), '通信');
+  assert.equal(P.suggestCategory('ローソン', ''), '食費');
+});
+
+test('分類の追加: 前の版の一覧に旅行・情報を「その他」の前へ足す', () => {
+  const old = [{ name: '食費', emoji: '🍙' }, { name: 'おやつ', emoji: '🍰' }, { name: 'その他', emoji: '📦' }];
+  assert.deepEqual(P.withAddedCategories(old).map((c) => c.name), ['食費', 'おやつ', '情報', '旅行', 'その他']);
+  const already = P.withAddedCategories(old);
+  assert.equal(P.withAddedCategories(already), already);
+});
+
+test('「その他」の振り分け直し: その他として覚えた店の記憶は使わない', () => {
+  const txs = [
+    { id: '1', status: 'confirmed', category: 'その他', merchant: 'OPENAI *CHATGPT', method: '' },
+    { id: '2', status: 'confirmed', category: 'その他', merchant: 'よくわからない店', method: '' },
+    { id: '3', status: 'confirmed', category: '外食', merchant: 'GOOGLE*COLAB', method: '' },
+    { id: '4', status: 'pending', category: '', merchant: 'GOOGLE*COLAB', method: '' },
+    { id: '5', status: 'confirmed', category: 'その他', merchant: '行きつけの店', method: '' },
+  ];
+  let learned = P.learnCategory({}, 'OPENAI *CHATGPT', 'その他');
+  learned = P.learnCategory(learned, '行きつけの店', '外食');
+  const moves = P.regroupFallback(txs, learned);
+  assert.deepEqual(moves.map(([t, c]) => [t.id, c]), [['1', '情報'], ['5', '外食']]);
+});
+
+test('海外の店・試験・送金などの推定', () => {
+  assert.equal(P.suggestCategory('RISTORANTE TEST / MILANO', ''), '外食');
+  assert.equal(P.suggestCategory('BRASSERIE ABC / LYON', ''), '外食');
+  assert.equal(P.suggestCategory('HOSTEL20 / LYON', ''), '旅行');
+  assert.equal(P.suggestCategory('WEIXIN*BEIJING RAIL TR', ''), '交通');
+  assert.equal(P.suggestCategory('UBR* PENDING.UBER.COM', ''), '交通');
+  assert.equal(P.suggestCategory('UBER EATS', ''), '外食');
+  assert.equal(P.suggestCategory('アイテイーパスポートシケン', ''), '教育・本');
+  assert.equal(P.suggestCategory('テスト温泉 湯けむりの庄', ''), '趣味・娯楽');
+  assert.equal(P.suggestCategory('スパゲッティ屋', ''), null);
+  assert.equal(P.suggestCategory('友だちA', 'PayPay残高', {}, null, '送った金額'), '交際費');
+  assert.equal(P.suggestCategory('友だちA', 'PayPay残高'), null);
+});

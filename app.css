@@ -427,3 +427,25 @@ button { cursor: pointer; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 .warn-text { color: var(--danger, #c0392b); }
+
+/* ---------- 月ごと / 1 年 の切り替えと、年の棒グラフ ---------- */
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 14px; background: var(--card-2); box-shadow: inset 0 1px 2px rgba(16, 24, 40, 0.12); }
+.seg button { border: 0; border-radius: 11px; padding: 9px 0; font: inherit; font-weight: 700; font-size: 14px; color: var(--ink-soft); background: transparent; }
+.seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 2px 0 var(--line-deep), 0 6px 10px -8px rgba(16, 24, 40, 0.5); }
+button.hero-chip { border: 0; font: inherit; color: inherit; cursor: pointer; }
+.year-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 4px; }
+.year-stats > div { background: var(--card-2); border-radius: 12px; padding: 8px 10px; }
+.year-stats small { display: block; color: var(--ink-soft); font-size: 11px; }
+.year-stats b { font-size: 16px; }
+.bars-wrap { margin: 6px -4px 0; }
+.bars-svg { display: block; width: 100%; height: auto; }
+.bars-floor { fill: var(--card-2); stroke: var(--line); }
+.bar { cursor: pointer; outline: none; }
+.bar.future { cursor: default; }
+.bar.future .bar-month { opacity: 0.4; }
+.bar-amt { font-size: 10px; font-weight: 700; fill: var(--ink); }
+.bar-month { font-size: 11px; fill: var(--ink-soft); }
+.bar.selected .bar-month { fill: var(--accent); font-weight: 800; }
+.bar:focus-visible rect:first-of-type { stroke: var(--accent); }
+.month-list .m-name { font-weight: 700; width: 3em; }
+.month-list button { grid-template-columns: 3em 1fr auto; }

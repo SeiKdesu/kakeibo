@@ -1,9 +1,9 @@
 import * as P from './parse.js';
 import * as db from './db.js';
 import { makeBackup, parseBackupText, openBackup } from './backup.js';
-import { renderCity, categoryColor } from './city.js';
+import { renderCity, renderMonthBars, categoryColor } from './city.js';
 
-export const APP_VERSION = '1.0.3';
+export const APP_VERSION = '1.0.4';
 const BACKUP_INTERVAL_DAYS = 30;
 const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
 
@@ -16,6 +16,8 @@ const state = {
   meta: {},
   imported: new Set(),
   historyMonth: P.monthKey(new Date()),
+  historyMode: 'month',
+  historyYear: String(new Date().getFullYear()),
   selectedCategory: null,
   drafts: new Map(),
 };
@@ -50,7 +52,7 @@ const fmtDay = (s) => {
 const fmtTime = (s) => s.slice(11, 16);
 const fmtMonth = (key) => {
   const [y, m] = key.split('-').map(Number);
-  return `${y}年${m}月`;
+  return m ? `${y}年${m}月` : `${y}年`;
 };
 const catNames = () => state.categories.map((c) => c.name);
 const catInfo = (name) => state.categories.find((c) => c.name === name) || { name: name || P.FALLBACK_CATEGORY, emoji: '📦' };
@@ -85,6 +87,9 @@ async function deleteTx(id) {
 
 const saveKV = (k, v) => db.put('kv', { k, v });
 const saveMeta = () => saveKV('meta', state.meta);
+// 分類の一覧は「何版目の分類か」と一緒に保存する（消した分類が勝手に戻らないように）。
+const CAT_VERSION = 2;
+const saveCategories = () => Promise.all([saveKV('categories', state.categories), saveKV('catVersion', CAT_VERSION)]);
 
 async function learn(merchant, category) {
   if (!merchant || !category) return;
@@ -93,7 +98,7 @@ async function learn(merchant, category) {
 }
 
 function suggestionFor(t) {
-  return t.category || P.suggestCategory(t.merchant, t.method, state.learned, catNames());
+  return t.category || P.suggestCategory(t.merchant, t.method, state.learned, catNames(), t.memo);
 }
 
 // ---------- 画面の切り替え ----------
@@ -143,7 +148,8 @@ function viewHome() {
     h('div', { class: 'hero-meta' },
       h('span', { class: 'hero-chip' }, `今日 ${yen(todayTotal)}`),
       h('span', { class: 'hero-chip' }, `${sum.count} 件`),
-      h('span', { class: 'hero-chip' }, `先月 ${yen(lastMonth)}`))));
+      h('span', { class: 'hero-chip' }, `先月 ${yen(lastMonth)}`),
+      h('button', { class: 'hero-chip', type: 'button', onclick: () => { state.historyMode = 'year'; state.historyYear = String(new Date().getFullYear()); go('history'); } }, `今年 ${yen(P.summarize(state.txs, String(new Date().getFullYear())).total)} ›`))));
 
   if (pending.length) {
     wrap.append(h('button', { class: 'banner pending', type: 'button', onclick: () => go('pending') },
@@ -349,10 +355,68 @@ async function removePending(t) {
 
 // ---------- 履歴 ----------
 
+function periodSwitch() {
+  const pick = (mode) => { state.historyMode = mode; state.selectedCategory = null; render(); };
+  return h('div', { class: 'seg', role: 'tablist', 'aria-label': '表示の単位' },
+    h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.historyMode === 'month'), class: state.historyMode === 'month' ? 'on' : '', onclick: () => pick('month') }, '月ごと'),
+    h('button', { type: 'button', role: 'tab', 'aria-selected': String(state.historyMode === 'year'), class: state.historyMode === 'year' ? 'on' : '', onclick: () => pick('year') }, '1 年'));
+}
+
+function viewYear() {
+  const year = state.historyYear;
+  const sum = P.summarize(state.txs, year);
+  const now = new Date();
+  const thisYear = String(now.getFullYear());
+  const wrap = h('div', { class: 'stack' }, periodSwitch());
+  const elapsed = year === thisYear ? now.getMonth() + 1 : year < thisYear ? 12 : 0;
+  const months = [];
+  for (let m = 1; m <= 12; m++) {
+    const key = `${year}-${String(m).padStart(2, '0')}`;
+    const s = P.summarize(state.txs, key);
+    months.push({ key, label: `${m}月`, amount: s.total, count: s.count, future: m > elapsed });
+  }
+  const used = months.filter((m) => !m.future);
+  const avg = used.length ? sum.total / used.length : 0;
+  const peak = months.reduce((a, m) => (m.amount > a.amount ? m : a), months[0]);
+  const shift = (d) => { state.historyYear = String(Number(year) + d); state.selectedCategory = null; render(); };
+  wrap.append(h('div', { class: 'card month-nav' },
+    h('button', { class: 'key small light', type: 'button', 'aria-label': '前の年', onclick: () => shift(-1) }, '‹'),
+    h('div', { css: { 'text-align': 'center' } },
+      h('div', { class: 'm-label' }, `${year}年`),
+      h('div', { class: 'small muted' }, `${yen(sum.total)} · ${sum.count} 件`)),
+    h('button', { class: 'key small light', type: 'button', 'aria-label': '次の年', disabled: year >= thisYear, onclick: () => shift(1) }, '›')));
+
+  const openMonth = (key) => { state.historyMode = 'month'; state.historyMonth = key; state.selectedCategory = null; render(); };
+  const chart = h('div', { class: 'bars-wrap' });
+  renderMonthBars(chart, months, { selected: year === thisYear ? P.monthKey(now) : null, onSelect: openMonth });
+  const list = h('ul', { class: 'legend month-list' });
+  const max = Math.max(1, ...months.map((m) => m.amount));
+  for (const m of months.filter((x) => !x.future).reverse()) {
+    const bar = h('i');
+    bar.style.width = `${Math.max(m.amount ? 3 : 0, (m.amount / max) * 100)}%`;
+    list.append(h('li', null, h('button', { type: 'button', css: { '--c': '#5b7cff' }, onclick: () => openMonth(m.key) },
+      h('span', { class: 'm-name' }, m.label),
+      h('div', null, h('div', { class: 'lg-bar' }, bar)),
+      h('div', { class: 'lg-amt' }, yen(m.amount), h('small', null, `${m.count} 件`)))));
+  }
+  wrap.append(h('section', { class: 'card' },
+    h('div', { class: 'card-head' },
+      h('div', null,
+        h('h2', { class: 'card-title' }, '月ごとの支出'),
+        h('p', { class: 'card-sub' }, '棒 1 本 = 1 か月。押すとその月を開きます'))),
+    h('div', { class: 'year-stats' },
+      h('div', null, h('small', null, '月の平均'), h('b', null, yen(avg))),
+      h('div', null, h('small', null, 'いちばん多い月'), h('b', null, peak.amount ? `${peak.label} ${yen(peak.amount)}` : '—'))),
+    chart, list));
+  wrap.append(cityCard(sum, year, 'history-year'));
+  return wrap;
+}
+
 function viewHistory() {
+  if (state.historyMode === 'year') return viewYear();
   const month = state.historyMonth;
   const sum = P.summarize(state.txs, month);
-  const wrap = h('div', { class: 'stack' });
+  const wrap = h('div', { class: 'stack' }, periodSwitch());
   const thisMonth = P.monthKey(new Date());
   wrap.append(h('div', { class: 'card month-nav' },
     h('button', { class: 'key small light', type: 'button', 'aria-label': '前の月', onclick: () => { state.historyMonth = P.shiftMonth(month, -1); state.selectedCategory = null; render(); } }, '‹'),
@@ -397,7 +461,7 @@ function openCategorySheet(name, month) {
   body.append(rows);
   body.append(h('div', { class: 'sheet-actions' },
     h('button', { class: 'key light block', type: 'button', onclick: () => closeSheet() }, '閉じる'),
-    h('button', { class: 'key block', type: 'button', onclick: () => { closeSheet(); state.historyMonth = month; go('history'); } }, '履歴で見る')));
+    h('button', { class: 'key block', type: 'button', onclick: () => { closeSheet(); if (month.length === 4) { state.historyMode = 'year'; state.historyYear = month; } else { state.historyMode = 'month'; state.historyMonth = month; } go('history'); } }, '履歴で見る')));
   openSheet(body, () => {
     if (state.selectedCategory === name) {
       state.selectedCategory = null;
@@ -478,6 +542,11 @@ function categoryEditor() {
   const name = h('input', { type: 'text', placeholder: '新しい分類（例: おやつ）', maxlength: '12', 'aria-label': '分類の名前' });
   const add = h('button', { class: 'key small', type: 'button', onclick: () => addCategory(name.value, emoji.value) }, '追加');
   card.append(list, h('div', { class: 'add-line field' }, emoji, name, add));
+  const moves = P.regroupFallback(state.txs, state.learned, catNames());
+  if (moves.length) {
+    card.append(h('button', { class: 'key light block', type: 'button', css: { 'margin-top': '12px' }, onclick: () => regroupFallback() },
+      `📦 「その他」の ${moves.length} 件を振り分け直す`));
+  }
   return card;
 }
 
@@ -489,15 +558,37 @@ async function addCategory(rawName, rawEmoji) {
   const others = state.categories.filter((c) => c.name !== P.FALLBACK_CATEGORY);
   const fallback = state.categories.find((c) => c.name === P.FALLBACK_CATEGORY) || { name: P.FALLBACK_CATEGORY, emoji: '📦' };
   state.categories = [...others, { name, emoji }, fallback];
-  await saveKV('categories', state.categories);
+  await saveCategories();
   toast(`${emoji} ${name} を追加しました`);
+  render();
+}
+
+async function regroupFallback() {
+  const moves = P.regroupFallback(state.txs, state.learned, catNames());
+  if (!moves.length) return toast('振り分け直せる記録はありません');
+  const tally = {};
+  for (const [, c] of moves) tally[c] = (tally[c] || 0) + 1;
+  const lines = Object.entries(tally).sort((a, b) => b[1] - a[1]).map(([c, n]) => `${catInfo(c).emoji} ${c}: ${n} 件`).join('\n');
+  if (!window.confirm(`「その他」の記録を次のように振り分け直します。\n\n${lines}\n\nあとから 1 件ずつ直すこともできます。`)) return;
+  const now = Date.now();
+  let learned = state.learned;
+  const updated = moves.map(([t, category]) => {
+    learned = P.learnCategory(learned, t.merchant, category);
+    return { ...t, category, updatedAt: now };
+  });
+  await db.write(updated.map((value) => ({ store: 'tx', type: 'put', value })));
+  const byId = new Map(updated.map((t) => [t.id, t]));
+  state.txs = state.txs.map((t) => byId.get(t.id) || t);
+  state.learned = learned;
+  await saveKV('learned', learned);
+  toast(`${updated.length} 件を振り分け直しました`);
   render();
 }
 
 async function removeCategory(name) {
   if (!window.confirm(`分類「${name}」を消しますか？（過去の記録はそのまま残ります）`)) return;
   state.categories = state.categories.filter((c) => c.name !== name);
-  await saveKV('categories', state.categories);
+  await saveCategories();
   render();
 }
 
@@ -770,6 +861,7 @@ function backupPayload() {
     tx: state.txs,
     kv: [
       { k: 'categories', v: state.categories },
+      { k: 'catVersion', v: CAT_VERSION },
       { k: 'methods', v: state.methods },
       { k: 'learned', v: state.learned },
       { k: 'meta', v: state.meta },
@@ -1003,6 +1095,11 @@ async function loadState() {
   const map = Object.fromEntries(kv.map((r) => [r.k, r.v]));
   state.txs = txs;
   state.categories = Array.isArray(map.categories) && map.categories.length ? map.categories : P.DEFAULT_CATEGORIES;
+  // 前の版で分類を編集していた人にも、新しく増えた分類（旅行・情報）を一度だけ足す。
+  if (Array.isArray(map.categories) && map.categories.length && (map.catVersion || 1) < CAT_VERSION) {
+    state.categories = P.withAddedCategories(state.categories);
+    await saveCategories();
+  }
   state.methods = Array.isArray(map.methods) && map.methods.length ? map.methods : P.DEFAULT_METHODS;
   state.learned = map.learned || {};
   state.meta = map.meta || {};
