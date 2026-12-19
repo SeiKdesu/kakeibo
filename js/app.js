@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { makeBackup, parseBackupText, openBackup } from './backup.js';
 import { renderCity, categoryColor } from './city.js';
 
-export const APP_VERSION = '1.0.2';
+export const APP_VERSION = '1.0.3';
 const BACKUP_INTERVAL_DAYS = 30;
 const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
 
@@ -408,6 +408,17 @@ function openCategorySheet(name, month) {
 
 // ---------- 設定 ----------
 
+// iOS 18.4 以降の Safari はフォルダを選べる。選べない環境ではボタンを出さない。
+const CAN_PICK_FOLDER = 'webkitdirectory' in HTMLInputElement.prototype;
+
+// フォルダの中（下のフォルダも含む）から CSV だけを拾って取り込む。
+async function importCsvFolder(files) {
+  const csvs = files.filter((f) => /\.(csv|tsv)$/i.test(f.name) && !f.name.startsWith('.'));
+  if (!csvs.length) return toast('このフォルダには CSV がありませんでした');
+  csvs.sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, 'ja'));
+  await importCsv(csvs);
+}
+
 function setItem(icon, title, text, onclick, extra = '') {
   return h('button', { class: `set-item ${extra}`, type: 'button', onclick },
     h('span', { class: 's-ic' }, icon),
@@ -427,7 +438,8 @@ function viewSettings() {
       setItem('🤖', '自動で記録する設定', 'Apple Pay・PayPay・夜のお知らせの作り方', () => openGuideSheet()),
       setItem('📄', '記録ファイルを作る', 'ショートカットが書き込む inbox.txt を用意する', () => createInboxFile()),
       setItem('📥', '記録ファイルを取り込む', 'inbox.txt を選ぶと未確認に並びます', () => $('#pick-inbox').click()),
-      setItem('🧾', 'CSV を取り込む', 'PayPay の取引履歴・カードの明細（まとめて選べます）', () => $('#pick-csv').click()))));
+      setItem('🧾', 'CSV を取り込む', 'PayPay の取引履歴・カードの明細（まとめて選べます）', () => $('#pick-csv').click()),
+      CAN_PICK_FOLDER ? setItem('📁', 'フォルダごと取り込む', '明細を入れたフォルダを選ぶと、中の CSV をすべて読みます', () => $('#pick-csv-dir').click()) : null)));
 
   wrap.append(h('section', { class: 'card' },
     h('h2', { class: 'card-title' }, 'バックアップ'),
@@ -1024,6 +1036,7 @@ function bindChrome() {
   };
   onPick('#pick-inbox', importInbox);
   onPick('#pick-csv', importCsv);
+  onPick('#pick-csv-dir', importCsvFolder);
   onPick('#pick-backup', restoreBackup);
 }
 
