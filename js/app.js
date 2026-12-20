@@ -3,7 +3,7 @@ import * as db from './db.js';
 import { makeBackup, parseBackupText, openBackup } from './backup.js';
 import { renderCity, renderMonthBars, categoryColor } from './city.js';
 
-export const APP_VERSION = '1.0.6';
+export const APP_VERSION = '1.0.7';
 const BACKUP_INTERVAL_DAYS = 30;
 const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
 
@@ -1104,6 +1104,26 @@ async function loadState() {
   state.learned = map.learned || {};
   state.meta = map.meta || {};
   state.imported = new Set(imported.map((r) => r.key));
+  if (!map.fixInvest1) await fixInvestments();
+}
+
+// 「投資」の分類ができる前に取り込んだ証券会社の記録を、一度だけ「投資」に移す。
+// 金額や日付は変えず、分類だけを変える。
+async function fixInvestments() {
+  const { moves, learned } = P.investmentFixes(state.txs, state.learned, catNames());
+  if (moves.length) {
+    const now = Date.now();
+    const updated = moves.map(([t, category]) => ({ ...t, category, updatedAt: now }));
+    await db.write(updated.map((value) => ({ store: 'tx', type: 'put', value })));
+    const byId = new Map(updated.map((t) => [t.id, t]));
+    state.txs = state.txs.map((t) => byId.get(t.id) || t);
+    state.startupNote = `証券会社の ${updated.length} 件を「📈 投資」に移しました`;
+  }
+  if (learned !== state.learned) {
+    state.learned = learned;
+    await saveKV('learned', learned);
+  }
+  await saveKV('fixInvest1', true);
 }
 
 function bindChrome() {
@@ -1154,6 +1174,8 @@ async function init() {
   }
   bindChrome();
   render();
+  if (state.startupNote) toast(state.startupNote);
+  state.startupNote = '';
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
   }

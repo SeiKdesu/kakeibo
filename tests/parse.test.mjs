@@ -344,3 +344,26 @@ test('スエヒロは食費', () => {
   const moves = P.regroupFallback([{ id: '1', status: 'confirmed', category: 'その他', merchant: 'AP/QP/ギンザスエヒロ テストテン', method: '' }], P.learnCategory({}, 'AP/QP/ギンザスエヒロ テストテン', 'その他'));
   assert.deepEqual(moves.map(([t, c]) => [t.id, c]), [['1', '食費']]);
 });
+
+test('証券会社は投資（カナ表記も）', () => {
+  assert.equal(P.suggestCategory('ＴＥＳＴ証券投信積立サ－ビス', ''), '投資');
+  assert.equal(P.suggestCategory('ﾃｽﾄｼｮｳｹﾝ', ''), '投資');
+  assert.equal(P.suggestCategory('TEST SECURITIES CO', ''), '投資');
+  assert.equal(P.suggestCategory('テスト銀行', ''), null);
+});
+
+test('investmentFixes: 証券会社の記録と記憶を投資に直す（金額は変えない）', () => {
+  const txs = [
+    { id: '1', status: 'confirmed', category: 'その他', merchant: 'ＴＥＳＴ証券投信積立', method: '', amount: 30000 },
+    { id: '2', status: 'confirmed', category: '投資', merchant: 'ＴＥＳＴ証券', method: '', amount: 100 },
+    { id: '3', status: 'confirmed', category: '外食', merchant: 'テスト食堂', method: '', amount: 900 },
+    { id: '4', status: 'pending', category: '', merchant: 'ＴＥＳＴ証券', method: '', amount: 5 },
+  ];
+  const learned = P.learnCategory({}, 'ＴＥＳＴ証券投信積立', 'その他');
+  const { moves, learned: next } = P.investmentFixes(txs, learned);
+  assert.deepEqual(moves.map(([t, c]) => [t.id, c]), [['1', '投資']]);
+  assert.equal(P.suggestCategory('ＴＥＳＴ証券投信積立', '', next), '投資');
+  assert.equal(learned[Object.keys(learned)[0]], 'その他'); // 元の記憶は書き換えない
+  // 投資の分類を消している人には何もしない
+  assert.equal(P.investmentFixes(txs, learned, ['食費', 'その他']).moves.length, 0);
+});

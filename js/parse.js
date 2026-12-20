@@ -160,9 +160,12 @@ export function learnCategory(learned, merchant, category) {
   return next;
 }
 
+// 証券会社への支払い・積立（SBI証券、楽天証券、マネックス証券など）。カナ表記の「ショウケン」も拾う。
+const INVEST_RE = /証券|ショウケン|securities|マネックス|monex|投信|投資信託|積立|つみたて|nisa|ideco|イデコ/i;
+
 // カード明細の半角カナは NFKC で全角になるので、全角だけで書けばよい。
 const RULES = [
-  [/証券|投信|投資信託|積立|つみたて|nisa|ideco|イデコ/i, '投資'],
+  [INVEST_RE, '投資'],
   [/セブン-?イレブン|seven-?eleven|7-eleven|ローソン|lawson|ファミリーマート|ファミマ|familymart|ミニストップ|ministop|デイリーヤマザキ|ニューデイズ|newdays|セイコーマート|ポプラ|コストコ|costco|スエヒロ/i, '食費'],
   [/イオン|aeon|西友|seiyu|イトーヨーカドー|ヨーカドー|まいばすけっと|業務スーパー|supermarket|supermercato|carrefour|lidl|monoprix|boulangerie|bakery|オーケー|成城石井|マルエツ|サミット|ヤオコー|ベルク|ロピア|ライフ|コープ|生協|スーパー|マーケット|ベーカリー/i, '食費'],
   [/マクドナルド|mcdonald|スターバックス|starbucks|ドトール|doutor|タリーズ|tully|コメダ|すき家|吉野家|松屋|なか卯|サイゼリヤ|ガスト|ジョナサン|デニーズ|くら寿司|スシロー|はま寿司|ケンタッキー|モスバーガー|ミスタードーナツ|丸亀|日高屋|大戸屋|カフェ|cafe|coffee|コーヒー|レストラン|食堂|ショクドウ|居酒屋|ラーメン|らーめん|うどん|焼肉|焼鳥|焼き鳥|ヤキトリ|寿司|もんじゃ|お好み焼|ゴンチャ|gong ?cha|オオトヤ|マルガメ|ダイニング|dining|uber ?eats|出前館|wolt|ristorante|restaurant|brasserie|bistro|trattoria|osteria|pizzeria|ロイヤルホスト|珈琲|麺|モンジャ|やきとり|中華|チュウカ|鍋|ナベドコロ|ダイニー|dinii|meituan/i, '外食'],
@@ -205,6 +208,25 @@ export function regroupFallback(txs, learned = {}, valid = null) {
     if (next && next !== FALLBACK_CATEGORY) out.push([t, next]);
   }
   return out;
+}
+
+// 証券会社などの記録で「投資」以外になっているものを「投資」に移す（一度だけ使う）。
+// 投資の分類ができる前に取り込んだ記録や、ほかの分類で覚えてしまった店の記憶を直す。
+// 戻り値: { moves: [記録, '投資'] の組, learned: 直した記憶 }
+const FOLDED_INVEST = new RegExp(foldKana(INVEST_RE.source), INVEST_RE.flags);
+export const looksLikeInvestment = (merchant) => FOLDED_INVEST.test(normMerchant(merchant));
+export function investmentFixes(txs, learned = {}, valid = null) {
+  const target = '投資';
+  if (valid && !valid.includes(target)) return { moves: [], learned };
+  const moves = txs.filter((t) => t.status === 'confirmed' && t.category !== target && looksLikeInvestment(t.merchant)).map((t) => [t, target]);
+  let next = learned;
+  for (const [k, v] of Object.entries(learned)) {
+    if (v !== target && FOLDED_INVEST.test(k)) {
+      if (next === learned) next = { ...learned };
+      next[k] = target;
+    }
+  }
+  return { moves, learned: next };
 }
 
 // まず自分で確定した店の記憶、なければ店名の決まり文句から分類を推定する。
@@ -396,7 +418,7 @@ const NOT_SPENDING = [
 ];
 export const isTransfer = (type) => /送った|送金|^送る/.test(type);
 // カードで払う投資信託の積立などは、使ったお金ではなく資産の移動。
-export const isInvestment = (text) => /証券|投信|投資信託|積立|つみたて|nisa/i.test(nfkc(text));
+export const isInvestment = (text) => FOLDED_INVEST.test(normMerchant(text));
 
 // CSV の各行を取り込み候補にする。入金・返金・チャージなどは「対象外」として理由をつける。
 // excludeTransfer: PayPay の「送った金額」（人への送金）を除くかどうか。
