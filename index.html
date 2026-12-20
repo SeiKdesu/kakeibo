@@ -2,7 +2,7 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<!-- 通信を一切しない設定。ネットへの送信（fetch など）は connect-src 'none' でブラウザが止める。外部の画像・スクリプトも読み込まない。 -->
+<!-- 通信先を AI（api.sarashina.ai）だけに絞る設定。ほかへの送信（fetch など）はブラウザが止める。外部の画像・スクリプトも読み込まない。 -->
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://api.sarashina.ai; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
