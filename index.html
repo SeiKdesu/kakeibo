@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- 通信を一切しない設定。ネットへの送信（fetch など）は connect-src 'none' でブラウザが止める。外部の画像・スクリプトも読み込まない。 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src https://api.sarashina.ai; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#eef1f6" media="(prefers-color-scheme: light)">
@@ -108,7 +108,7 @@
 
 <template id="tpl-safety">
   <ul class="safety">
-    <li><b>通信しません。</b>このアプリは外への通信をブラウザの設定（CSP）で禁止しています。家計簿のデータを送る仕組み自体がありません。</li>
+    <li><b>外への通信は AI だけ。</b>ブラウザの設定（CSP）で、通信先を AI（api.sarashina.ai）だけに絞っています。AI に送るのは「分類をまとめて直す」で書いた一文と分類の名前だけで、支払いの記録は送りません。API キーを登録しなければ、どこにも通信しません。</li>
     <li><b>データは iPhone の中だけ。</b>ホーム画面に追加したアプリの保存領域にあります。パスワードやカード番号は一切扱いません。</li>
     <li><b>Safari とは別の保存場所です。</b>Safari で開いたページとホーム画面のアプリはデータが共有されません。いつもホーム画面から開いてください。</li>
     <li><b>アプリを削除するとデータも消えます。</b>月に 1 回はバックアップを書き出してください。パスワードを付けると暗号化されます。</li>

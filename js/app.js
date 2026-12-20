@@ -1,9 +1,10 @@
 import * as P from './parse.js';
 import * as db from './db.js';
+import * as A from './agent.js';
 import { makeBackup, parseBackupText, openBackup } from './backup.js';
 import { renderCity, renderMonthBars, categoryColor } from './city.js';
 
-export const APP_VERSION = '1.0.7';
+export const APP_VERSION = '1.0.8';
 const BACKUP_INTERVAL_DAYS = 30;
 const TAB_TITLES = { home: '家計簿', pending: '未確認', history: '履歴', settings: '設定' };
 
@@ -15,6 +16,7 @@ const state = {
   learned: {},
   meta: {},
   imported: new Set(),
+  aiKey: '',
   historyMonth: P.monthKey(new Date()),
   historyMode: 'month',
   historyYear: String(new Date().getFullYear()),
@@ -367,7 +369,7 @@ function viewYear() {
   const sum = P.summarize(state.txs, year);
   const now = new Date();
   const thisYear = String(now.getFullYear());
-  const wrap = h('div', { class: 'stack' }, periodSwitch());
+  const wrap = h('div', { class: 'stack' }, periodSwitch(), agentEntry());
   const elapsed = year === thisYear ? now.getMonth() + 1 : year < thisYear ? 12 : 0;
   const months = [];
   for (let m = 1; m <= 12; m++) {
@@ -416,7 +418,7 @@ function viewHistory() {
   if (state.historyMode === 'year') return viewYear();
   const month = state.historyMonth;
   const sum = P.summarize(state.txs, month);
-  const wrap = h('div', { class: 'stack' }, periodSwitch());
+  const wrap = h('div', { class: 'stack' }, periodSwitch(), agentEntry());
   const thisMonth = P.monthKey(new Date());
   wrap.append(h('div', { class: 'card month-nav' },
     h('button', { class: 'key small light', type: 'button', 'aria-label': '前の月', onclick: () => { state.historyMonth = P.shiftMonth(month, -1); state.selectedCategory = null; render(); } }, '‹'),
@@ -513,6 +515,7 @@ function viewSettings() {
       setItem('♻️', 'バックアップから戻す', '今のデータは置き換わります', () => $('#pick-backup').click()))));
 
   wrap.append(categoryEditor());
+  wrap.append(aiSettingsCard());
 
   const safety = h('section', { class: 'card' }, h('h2', { class: 'card-title' }, '安全について'));
   safety.append($('#tpl-safety').content.cloneNode(true));
@@ -854,6 +857,253 @@ function openCsvSheet(sources, unreadable = []) {
   openSheet(body);
 }
 
+// ---------- AI で分類をまとめて直す ----------
+// AI（Sarashina）に送るのは、書いた一文と分類の名前だけ。支払いの記録は送らない。
+// AI の答えは条件の欄に入るだけで、変える前に必ず対象の一覧を見せ、押したときだけ分類を変える。
+
+function agentEntry() {
+  return h('button', { class: 'key light block agent-entry', type: 'button', onclick: () => openAgentSheet() }, '🤖 分類をまとめて直す');
+}
+
+async function askAi(text) {
+  if (!state.aiKey) throw new Error('設定で Sarashina の API キーを登録してください');
+  if (!navigator.onLine) throw new Error('インターネットにつながっていません');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 20000);
+  let res;
+  try {
+    res = await fetch(A.AI_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${state.aiKey}`,
+        'sarashina-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify(A.aiRequestBody(text, catNames())),
+      credentials: 'omit',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      signal: ctrl.signal,
+    });
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'AI の返事が遅いので止めました。もう一度試してください' : 'AI につながりませんでした');
+  } finally {
+    clearTimeout(timer);
+  }
+  if (res.status === 401) throw new Error('API キーが違うか、無効になっています');
+  if (res.status === 403) throw new Error('AI に断られました（日本の外からは使えません）');
+  if (res.status === 429) throw new Error(`AI の利用回数の上限です。${res.headers.get('Retry-After') || '少し'} 秒ほど待ってください`);
+  if (!res.ok) throw new Error(`AI でエラーが起きました（${res.status}）`);
+  return A.readAiReply(await res.json(), catNames(), text);
+}
+
+function openAgentSheet() {
+  const cats = catNames();
+  const input = h('textarea', { rows: '2', maxlength: String(A.AI_MAX_TEXT), placeholder: '例: 11月のセブンは食費にして', 'aria-label': '頼みたいこと' });
+  const ask = h('button', { class: 'key block', type: 'button' }, state.aiKey ? '🤖 AI に読ませる' : '🤖 AI に読ませる（キーが未登録）');
+  const aiNote = h('p', { class: 'small muted' });
+
+  const from = h('input', { type: 'date', 'aria-label': 'いつから' });
+  const to = h('input', { type: 'date', 'aria-label': 'いつまで' });
+  const store = h('input', { type: 'text', placeholder: '指定なし', autocomplete: 'off', 'aria-label': 'お店' });
+  const method = h('input', { type: 'text', placeholder: '指定なし', autocomplete: 'off', 'aria-label': '支払い方法' });
+  const now = h('select', { 'aria-label': 'いまの分類' }, h('option', { value: '' }, '指定なし'), ...cats.map((c) => h('option', { value: c }, `${catInfo(c).emoji} ${c}`)));
+  const next = h('select', { 'aria-label': '変えたあとの分類' }, ...cats.map((c) => h('option', { value: c }, `${catInfo(c).emoji} ${c}`)));
+  next.value = P.FALLBACK_CATEGORY;
+  const learnBox = h('input', { type: 'checkbox', checked: false });
+  const learnLine = h('label', { class: 'check' }, learnBox, 'このお店は次からもこの分類にする');
+
+  const counts = h('p', { class: 'small agent-count' });
+  const list = h('div', { class: 'cand-list' });
+  const apply = h('button', { class: 'key block', type: 'button' }, '変える');
+  let targets = [];
+
+  const plan = () => ({ from: from.value, to: to.value, store: store.value.trim(), method: method.value.trim(), categoryNow: now.value, newCategory: next.value });
+
+  function refresh() {
+    const p = plan();
+    learnLine.hidden = !p.store;
+    list.replaceChildren();
+    if (!A.hasCondition(p)) {
+      targets = [];
+      counts.textContent = '期間・お店・支払い方法・いまの分類のどれかを入れてください。';
+      apply.disabled = true;
+      apply.textContent = '変える';
+      return;
+    }
+    targets = A.findTargets(state.txs, p).sort((a, b) => b.date.localeCompare(a.date));
+    const total = targets.reduce((n, t) => n + (t.amount || 0), 0);
+    const info = catInfo(p.newCategory);
+    counts.textContent = targets.length
+      ? `${targets.length} 件（合計 ${yen(total)}）の分類を ${info.emoji} ${p.newCategory} に変えます。金額・日付・お店は変わりません。`
+      : '当てはまる記録はありません（すでにその分類のもの・未確認のものは数えません）。';
+    for (const t of targets.slice(0, 200)) {
+      const before = catInfo(t.category || P.FALLBACK_CATEGORY);
+      list.append(h('div', { class: 'cand agent-row' },
+        h('span', { class: 'c-ic' }, before.emoji),
+        h('div', { css: { 'min-width': '0' } },
+          h('div', { class: 'c-title' }, t.merchant || '（お店なし）'),
+          h('div', { class: 'c-sub' }, `${fmtDay(t.date)} · ${t.method || ''} · ${before.name} → ${info.name}`)),
+        h('span', { class: 'c-amt' }, yen(t.amount))));
+    }
+    if (targets.length > 200) list.append(h('p', { class: 'small muted' }, `ほか ${targets.length - 200} 件`));
+    apply.disabled = !targets.length;
+    apply.textContent = targets.length ? `${targets.length} 件を ${info.emoji} ${p.newCategory} に変える` : '変える';
+  }
+
+  for (const el of [from, to, store, method]) el.addEventListener('input', refresh);
+  for (const el of [now, next]) el.addEventListener('change', refresh);
+
+  ask.addEventListener('click', async () => {
+    const text = input.value.trim();
+    if (!text) return toast('頼みたいことを書いてください');
+    if (!state.aiKey) return toast('設定 → AI で Sarashina の API キーを登録してください');
+    ask.disabled = true;
+    aiNote.textContent = 'AI が読んでいます…';
+    try {
+      const r = await askAi(text);
+      const period = A.parsePeriod(text);
+      from.value = period ? period.from : '';
+      to.value = period ? period.to : '';
+      store.value = r.store;
+      method.value = r.method;
+      now.value = r.categoryNow;
+      next.value = r.newCategory;
+      const parts = [period ? `期間 ${period.label}` : '期間の指定なし', r.store && `お店「${r.store}」`, r.method && `支払い「${r.method}」`, r.categoryNow && `いま ${r.categoryNow}`, `→ ${r.newCategory}`].filter(Boolean);
+      aiNote.textContent = `読み取った条件: ${parts.join(' · ')}。違っていたら下の欄を直してください。`;
+      refresh();
+    } catch (e) {
+      aiNote.textContent = e.message;
+    } finally {
+      ask.disabled = false;
+    }
+  });
+
+  apply.addEventListener('click', async () => {
+    const p = plan();
+    const picked = A.findTargets(state.txs, p);
+    if (!picked.length || !A.hasCondition(p)) return;
+    apply.disabled = true;
+    const ts = Date.now();
+    let updated;
+    try {
+      updated = A.withCategory(picked, p.newCategory, ts);
+    } catch (e) {
+      apply.disabled = false;
+      return toast(e.message);
+    }
+    const prevLearned = state.learned;
+    await db.write(updated.map((value) => ({ store: 'tx', type: 'put', value })));
+    const byId = new Map(updated.map((t) => [t.id, t]));
+    state.txs = state.txs.map((t) => byId.get(t.id) || t);
+    if (p.store && learnBox.checked) {
+      let learned = state.learned;
+      for (const t of updated) learned = P.learnCategory(learned, t.merchant, p.newCategory);
+      state.learned = learned;
+      await saveKV('learned', learned);
+    }
+    render();
+    showAgentDone(picked, updated, prevLearned);
+  });
+
+  const body = h('div', null,
+    h('h2', { class: 'sheet-title' }, '🤖 分類をまとめて直す'),
+    h('p', { class: 'small muted' }, '「11月のセブンは食費」「その他になっている SBI証券は投資」のように書くと、AI が条件を読み取ります。変えられるのは分類だけです。'),
+    h('label', { class: 'field' }, h('span', null, '頼みたいこと'), input),
+    ask,
+    aiNote,
+    h('div', { class: 'map-grid' },
+      h('label', { class: 'field' }, h('span', null, 'いつから'), from),
+      h('label', { class: 'field' }, h('span', null, 'いつまで'), to),
+      h('label', { class: 'field' }, h('span', null, 'お店（名前の一部）'), store),
+      h('label', { class: 'field' }, h('span', null, '支払い方法'), method),
+      h('label', { class: 'field' }, h('span', null, 'いまの分類'), now),
+      h('label', { class: 'field' }, h('span', null, '変えたあとの分類'), next)),
+    learnLine,
+    counts,
+    list,
+    h('div', { class: 'sheet-actions' },
+      h('button', { class: 'key light block', type: 'button', onclick: () => closeSheet() }, 'やめる'),
+      apply));
+  refresh();
+  openSheet(body);
+}
+
+function showAgentDone(before, after, prevLearned) {
+  const info = catInfo(after[0].category);
+  const undo = h('button', { class: 'key light block', type: 'button' }, '元に戻す');
+  undo.addEventListener('click', async () => {
+    undo.disabled = true;
+    const current = new Map(state.txs.map((t) => [t.id, t]));
+    const restored = [];
+    for (const b of before) {
+      const cur = current.get(b.id);
+      if (!cur) continue;
+      const back = { ...cur, category: b.category, updatedAt: b.updatedAt };
+      A.assertOnlyCategoryChanged(cur, back);
+      restored.push(back);
+    }
+    await db.write(restored.map((value) => ({ store: 'tx', type: 'put', value })));
+    const byId = new Map(restored.map((t) => [t.id, t]));
+    state.txs = state.txs.map((t) => byId.get(t.id) || t);
+    if (state.learned !== prevLearned) {
+      state.learned = prevLearned;
+      await saveKV('learned', prevLearned);
+    }
+    closeSheet();
+    render();
+    toast(`${restored.length} 件を元の分類に戻しました`);
+  });
+  openSheet(h('div', null,
+    h('h2', { class: 'sheet-title' }, '✅ 分類を変えました'),
+    h('p', null, `${after.length} 件を ${info.emoji} ${info.name} に変えました。金額・日付・お店はそのままです。`),
+    h('div', { class: 'sheet-actions' },
+      undo,
+      h('button', { class: 'key block', type: 'button', onclick: () => closeSheet() }, '閉じる'))));
+}
+
+function aiSettingsCard() {
+  const card = h('section', { class: 'card' },
+    h('h2', { class: 'card-title' }, 'AI（Sarashina）'),
+    h('p', { class: 'card-sub' }, '「11月のセブンは食費」のような一文で、分類をまとめて直せます（履歴の「🤖 分類をまとめて直す」）。'));
+  const notes = h('ul', { class: 'safety small' },
+    h('li', null, 'AI に送るのは、書いた一文と分類の名前だけです。支払いの記録・金額は送りません。'),
+    h('li', null, '無料版では、送った文が Sarashina の学習に使われることがあります。人の名前など個人がわかることは書かないでください。'),
+    h('li', null, 'API キーはこの iPhone の中だけに保存します。バックアップには入りません。'));
+  if (state.aiKey) {
+    card.append(
+      h('p', { class: 'small' }, `🔑 キー登録済み（…${state.aiKey.slice(-4)}）`),
+      notes,
+      h('div', { class: 'sheet-actions' },
+        h('button', { class: 'key light block', type: 'button', onclick: () => removeAiKey() }, 'キーを消す'),
+        h('button', { class: 'key block', type: 'button', onclick: () => openAgentSheet() }, '🤖 使ってみる')));
+  } else {
+    const key = h('input', { type: 'password', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'hki_v1_…', 'aria-label': 'API キー' });
+    card.append(
+      notes,
+      h('label', { class: 'field' }, h('span', null, 'Sarashina の API キー'), key),
+      h('button', { class: 'key block', type: 'button', onclick: () => saveAiKey(key.value) }, 'キーを登録する'));
+  }
+  return card;
+}
+
+async function saveAiKey(raw) {
+  const key = String(raw || '').trim();
+  if (!/^[\x21-\x7e]{16,200}$/.test(key)) return toast('API キーの形が違います');
+  state.aiKey = key;
+  await saveKV('aiKey', key);
+  toast('API キーを登録しました');
+  render();
+}
+
+async function removeAiKey() {
+  if (!window.confirm('この iPhone から API キーを消しますか？')) return;
+  state.aiKey = '';
+  await db.remove('kv', 'aiKey');
+  toast('API キーを消しました');
+  render();
+}
+
 // ---------- バックアップ ----------
 
 function backupPayload() {
@@ -928,7 +1178,9 @@ async function restoreBackup(file) {
   }
   const apply = async (data) => {
     if (!window.confirm(`${data.tx.length} 件の記録で、今のデータを置き換えます。よろしいですか？`)) return;
+    const key = state.aiKey;
     await db.replaceAll(data);
+    if (key) await saveKV('aiKey', key);
     await loadState();
     toast('バックアップから戻しました');
     go('home');
@@ -1104,6 +1356,7 @@ async function loadState() {
   state.learned = map.learned || {};
   state.meta = map.meta || {};
   state.imported = new Set(imported.map((r) => r.key));
+  state.aiKey = typeof map.aiKey === 'string' ? map.aiKey : '';
   if (!map.fixInvest1) await fixInvestments();
 }
 
